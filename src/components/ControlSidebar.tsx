@@ -333,7 +333,7 @@ export function ControlSidebar({
               <span className="font-medium text-slate-700">Observación Open-Meteo</span>
               <span className="font-mono tabular-nums text-[11px]">{liveRain.fetchedAt}</span>
             </div>
-            <div className="grid grid-cols-2 gap-x-3 gap-y-1 font-mono tabular-nums text-[11px] text-slate-700">
+            <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 font-mono tabular-nums text-[11px] text-slate-700">
               <div>
                 <span className="font-sans text-slate-500 block">Acum. 24 h</span>
                 <span className="font-semibold text-slate-900">
@@ -344,6 +344,30 @@ export function ControlSidebar({
                 <span className="font-sans text-slate-500 block">Intensidad actual</span>
                 <span className="font-semibold text-slate-900">
                   {liveRain.currentPrecipitationMmH.toFixed(1)} mm/h
+                </span>
+              </div>
+              <div className="col-span-2 pt-1.5 mt-0.5 border-t border-slate-100 flex items-center justify-between gap-2">
+                <span className="font-sans text-slate-600 font-medium">
+                  Lluvia acumulada (5 días)
+                </span>
+                <span className="font-semibold text-slate-900">
+                  {liveRain.accumulated5dMm.toFixed(1)} mm
+                </span>
+              </div>
+              <div className="col-span-2 flex items-center justify-between gap-2">
+                <span className="font-sans text-slate-600 font-medium">
+                  Índice de Saturación del Suelo
+                </span>
+                <span
+                  className={`font-sans font-bold ${
+                    liveRain.saturationLevel === 'ALTO'
+                      ? 'text-rose-700'
+                      : liveRain.saturationLevel === 'MEDIO'
+                        ? 'text-amber-700'
+                        : 'text-emerald-700'
+                  }`}
+                >
+                  {liveRain.saturationLabel}
                 </span>
               </div>
             </div>
@@ -390,8 +414,8 @@ export function ControlSidebar({
           </div>
         </div>
         <p className="text-[11px] text-slate-400 pt-2 border-t border-slate-100 leading-relaxed">
-          Haz clic en cualquier punto del mapa para consultar 5 elevaciones (centro y ±50 m N/S/E/O)
-          en una sola petición a Open-Meteo Elevation.
+          Haz clic en cualquier punto del mapa para consultar una matriz 3×3 de 9 elevaciones
+          (cada 30 m, método de Horn) en una sola petición a Open-Meteo Elevation.
         </p>
       </section>
     </aside>

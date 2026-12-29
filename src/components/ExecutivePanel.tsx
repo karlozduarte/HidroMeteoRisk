@@ -10,11 +10,18 @@ import {
   ZoomIn,
 } from 'lucide-react';
 import { MAX_LOCAL_BASIN_DISTANCE_M, QUICK_TEST_POINTS } from '../data/ensenadaLayers';
-import type { PointAnalysis, RiskLevel } from '../types/gis';
+import type {
+  LiveRainfallData,
+  PointAnalysis,
+  RiskLevel,
+  SoilSaturationLevel,
+  TerrainMorphology,
+} from '../types/gis';
 
 interface ExecutivePanelProps {
   analysis: PointAnalysis | null;
   history: PointAnalysis[];
+  liveRain?: LiveRainfallData | null;
   loading: boolean;
   error: string | null;
   gpsLoading: boolean;
@@ -47,6 +54,36 @@ const RISK_STYLES: Record<
     badgeText: 'text-rose-700',
     bar: '#b91c1c',
   },
+};
+
+const SATURATION_STYLES: Record<
+  SoilSaturationLevel,
+  { container: string; text: string; dot: string }
+> = {
+  BAJO: {
+    container: 'bg-emerald-50 border-emerald-200',
+    text: 'text-emerald-800',
+    dot: 'bg-emerald-600',
+  },
+  MEDIO: {
+    container: 'bg-amber-50 border-amber-200',
+    text: 'text-amber-800',
+    dot: 'bg-amber-500',
+  },
+  ALTO: {
+    container: 'bg-rose-50 border-rose-200',
+    text: 'text-rose-800',
+    dot: 'bg-rose-600',
+  },
+};
+
+const MORPHOLOGY_STYLES: Record<TerrainMorphology, { container: string; text: string }> = {
+  PLANICIE: { container: 'bg-slate-50 border-slate-200', text: 'text-slate-800' },
+  TERRENO_ONDULADO: { container: 'bg-slate-50 border-slate-200', text: 'text-slate-800' },
+  DEPRESION_CONCAVA: { container: 'bg-sky-50 border-sky-200', text: 'text-sky-900' },
+  LADERA_MODERADA: { container: 'bg-amber-50 border-amber-200', text: 'text-amber-900' },
+  LADERA_PRONUNCIADA: { container: 'bg-orange-50 border-orange-200', text: 'text-orange-900' },
+  ESCARPE_CRITICO: { container: 'bg-rose-50 border-rose-200', text: 'text-rose-900' },
 };
 
 function RiskIcon({ level, className }: { level: RiskLevel; className?: string }) {
@@ -87,7 +124,7 @@ function ElevationCrossChart({ analysis }: { analysis: PointAnalysis }) {
   return (
     <div className="space-y-2">
       <div className="flex items-center justify-between text-[11px] text-slate-500">
-        <span className="font-medium text-slate-700">Perfil topográfico cruzado (±50 m)</span>
+        <span className="font-medium text-slate-700">Perfil topográfico cruzado (±30 m)</span>
         <div className="flex items-center gap-3">
           <span className="inline-flex items-center gap-1">
             <span className="w-3 h-0.5 bg-sky-700 inline-block" aria-hidden="true" />
@@ -176,7 +213,7 @@ function ElevationCrossChart({ analysis }: { analysis: PointAnalysis }) {
           fill="#475569"
           fontFamily="IBM Plex Mono, monospace"
         >
-          -50m (O/S)
+          -30m (O/S)
         </text>
         <text
           x={x1}
@@ -197,30 +234,56 @@ function ElevationCrossChart({ analysis }: { analysis: PointAnalysis }) {
           fill="#475569"
           fontFamily="IBM Plex Mono, monospace"
         >
-          +50m (E/N)
+          +30m (E/N)
         </text>
       </svg>
 
-      <div className="grid grid-cols-5 gap-1 text-center font-mono tabular-nums text-[10px] text-slate-600">
-        <div>
-          <span className="text-slate-400 block">O</span>
-          <span>{west.elev.toFixed(1)}</span>
+      {/* 3x3 Elevation Matrix (9 points, ~30 m spacing) */}
+      <div className="space-y-1">
+        <div className="flex items-center justify-between text-[10px] text-slate-500">
+          <span>Matriz de elevación 3×3 (30 m)</span>
+          <span className="font-mono tabular-nums">
+            Prom. 8 vecinos: {analysis.sample.neighborsMeanElev.toFixed(1)} m
+          </span>
         </div>
-        <div>
-          <span className="text-slate-400 block">S</span>
-          <span>{south.elev.toFixed(1)}</span>
-        </div>
-        <div className="font-semibold text-slate-900">
-          <span className="text-slate-500 block font-normal">C</span>
-          <span>{center.elev.toFixed(1)}</span>
-        </div>
-        <div>
-          <span className="text-slate-400 block">N</span>
-          <span>{north.elev.toFixed(1)}</span>
-        </div>
-        <div>
-          <span className="text-slate-400 block">E</span>
-          <span>{east.elev.toFixed(1)}</span>
+        <div className="grid grid-cols-3 gap-1 font-mono tabular-nums text-[10px] text-center">
+          {(
+            [
+              { lbl: 'NO', pt: analysis.sample.grid.nw },
+              { lbl: 'N', pt: analysis.sample.grid.n },
+              { lbl: 'NE', pt: analysis.sample.grid.ne },
+              { lbl: 'O', pt: analysis.sample.grid.w },
+              { lbl: 'C', pt: analysis.sample.grid.c, center: true },
+              { lbl: 'E', pt: analysis.sample.grid.e },
+              { lbl: 'SO', pt: analysis.sample.grid.sw },
+              { lbl: 'S', pt: analysis.sample.grid.s },
+              { lbl: 'SE', pt: analysis.sample.grid.se },
+            ] as { lbl: string; pt: { elev: number }; center?: boolean }[]
+          ).map(({ lbl, pt, center: isCenter }) => (
+            <div
+              key={lbl}
+              className={`rounded border px-1 py-1 ${
+                isCenter
+                  ? analysis.sample.isConcaveDepression
+                    ? 'bg-sky-50 border-sky-400 text-sky-950 font-semibold'
+                    : 'bg-slate-900 border-slate-900 text-white font-semibold'
+                  : 'bg-slate-50 border-slate-200 text-slate-700'
+              }`}
+            >
+              <span
+                className={`block text-[9px] leading-none ${
+                  isCenter
+                    ? analysis.sample.isConcaveDepression
+                      ? 'text-sky-700'
+                      : 'text-slate-300'
+                    : 'text-slate-400'
+                }`}
+              >
+                {lbl}
+              </span>
+              <span className="leading-tight">{pt.elev.toFixed(1)}</span>
+            </div>
+          ))}
         </div>
       </div>
     </div>
@@ -230,6 +293,7 @@ function ElevationCrossChart({ analysis }: { analysis: PointAnalysis }) {
 export function ExecutivePanel({
   analysis,
   history,
+  liveRain,
   loading,
   error,
   gpsLoading,
@@ -280,10 +344,10 @@ export function ExecutivePanel({
             <Loader2 className="w-5 h-5 text-sky-700 animate-spin" aria-hidden="true" />
             <div className="space-y-1">
               <p className="text-xs font-semibold text-slate-800">
-                Consultando elevación en 5 puntos…
+                Consultando topografía y lluvia previa…
               </p>
               <p className="text-[11px] text-slate-500">
-                Open-Meteo Elevation (centro y desplazamientos ±50 m)
+                Matriz 3×3 (9 pts, cada 30 m) y lluvia acumulada de 5 días
               </p>
             </div>
           </div>
@@ -302,6 +366,44 @@ export function ExecutivePanel({
                 cargados para clasificar el nivel de alerta de Protección Civil.
               </p>
             </div>
+
+            {liveRain && (
+              <div
+                className={`rounded-md border p-3 space-y-2 ${
+                  SATURATION_STYLES[liveRain.saturationLevel].container
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-700">
+                    Lluvia acumulada (5 días)
+                  </span>
+                  <span className="font-mono tabular-nums text-sm font-bold text-slate-900">
+                    {liveRain.accumulated5dMm.toFixed(1)} mm
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-black/5">
+                  <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-700">
+                    Índice de Saturación del Suelo
+                  </span>
+                  <span
+                    className={`text-xs font-bold inline-flex items-center gap-1.5 ${
+                      SATURATION_STYLES[liveRain.saturationLevel].text
+                    }`}
+                  >
+                    <span
+                      className={`w-2 h-2 rounded-full ${
+                        SATURATION_STYLES[liveRain.saturationLevel].dot
+                      }`}
+                      aria-hidden="true"
+                    />
+                    {liveRain.saturationLabel}
+                  </span>
+                </div>
+                <p className="text-[10px] text-slate-500">
+                  Referencia Ensenada · Actualizado {liveRain.fetchedAt}
+                </p>
+              </div>
+            )}
 
             <button
               type="button"
@@ -370,6 +472,9 @@ export function ExecutivePanel({
                   </div>
                 </div>
                 <div className="text-right font-mono tabular-nums shrink-0">
+                  <span className="text-[9px] font-sans uppercase tracking-wider text-slate-600 block leading-none mb-0.5">
+                    Índice compuesto
+                  </span>
                   <span
                     className={`text-xl font-bold leading-none ${
                       RISK_STYLES[analysis.risk.level].title
@@ -377,7 +482,7 @@ export function ExecutivePanel({
                   >
                     {analysis.risk.score}
                   </span>
-                  <span className="text-[10px] text-slate-500 block">/ 100</span>
+                  <span className="text-[10px] text-slate-500"> / 100</span>
                 </div>
               </div>
               <div className="flex items-center justify-between gap-2 pt-1 border-t border-black/5">
@@ -409,10 +514,10 @@ export function ExecutivePanel({
               <div className="p-2.5">
                 <p className="text-[10px] uppercase tracking-wide text-slate-500">Pendiente</p>
                 <p className="mt-1 font-mono tabular-nums text-base font-semibold text-slate-900">
-                  {analysis.sample.slopePct.toFixed(1)}%
+                  {analysis.sample.slopeDeg.toFixed(1)}°
                 </p>
                 <p className="text-[10px] font-mono text-slate-500">
-                  {analysis.sample.slopeDeg.toFixed(1)}° · {analysis.sample.aspectLabel}
+                  {analysis.sample.slopePct.toFixed(1)}% · {analysis.sample.aspectLabel}
                 </p>
               </div>
               <div className="p-2.5">
@@ -446,6 +551,177 @@ export function ExecutivePanel({
                         : analysis.waterway.nearestName
                     : 'Sin cauces'}
                 </p>
+              </div>
+            </div>
+
+            {/* Nearest Hydraulic Feature Tag & Downstream Exposure (500 m) */}
+            {analysis.waterway &&
+              (analysis.waterway.insideChannel ||
+                analysis.waterway.distanceM <= MAX_LOCAL_BASIN_DISTANCE_M) && (
+                <div
+                  className={`rounded-md border p-2.5 space-y-1 text-xs ${
+                    analysis.risk.downstreamExposure?.isDownstream
+                      ? 'bg-sky-50 border-sky-300 text-sky-950'
+                      : 'bg-slate-50 border-slate-200 text-slate-800'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-600">
+                      Elemento hídrico más cercano
+                    </span>
+                    <span className="font-mono tabular-nums text-[10px] font-semibold px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-700">
+                      ×{analysis.waterway.hazardWeight.toFixed(2)}
+                    </span>
+                  </div>
+                  <p className="text-xs font-semibold truncate" title={analysis.waterway.nearestName}>
+                    {analysis.waterway.nearestName}
+                  </p>
+                  <p className="text-[10px] text-slate-600 font-mono tabular-nums">
+                    {analysis.waterway.featureTypeLabel} · {analysis.waterway.featureTag} ·{' '}
+                    {analysis.waterway.hazardTierLabel}
+                  </p>
+                  {analysis.risk.downstreamExposure?.isDownstream && (
+                    <p className="text-[11px] font-semibold text-sky-900 pt-1 border-t border-sky-200/70">
+                      Aguas abajo de {analysis.risk.downstreamExposure.referenceName} (−
+                      {analysis.risk.downstreamExposure.dropM.toFixed(1)} m a{' '}
+                      {Math.round(analysis.risk.downstreamExposure.referenceDistanceM)} m): exposición
+                      hidráulica incrementada.
+                    </p>
+                  )}
+                </div>
+              )}
+
+            {/* Terrain Morphology (Horn 3x3 + Concavity Detection) */}
+            <div
+              className={`rounded-md border p-2.5 space-y-1 ${
+                MORPHOLOGY_STYLES[analysis.sample.morphology].container
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-600">
+                  Morfología del terreno
+                </span>
+                <span
+                  className={`text-xs font-bold ${
+                    MORPHOLOGY_STYLES[analysis.sample.morphology].text
+                  }`}
+                >
+                  {analysis.sample.morphologyLabel}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600">
+                <span>Método Horn 3×3 (30 m)</span>
+                <span className="font-mono tabular-nums text-[10px] font-medium">
+                  Δ vs vecinos: {analysis.sample.tpiM > 0 ? '+' : ''}
+                  {analysis.sample.tpiM.toFixed(1)} m
+                </span>
+              </div>
+              {analysis.sample.isConcaveDepression && (
+                <p className="text-[11px] text-sky-900 font-medium pt-0.5 leading-snug">
+                  Zona cóncava detectada: posible encharcamiento urbano aunque no haya un arroyo cercano.
+                </p>
+              )}
+            </div>
+
+            {/* Antecedent 5-day Rainfall & Soil Saturation Index */}
+            <div
+              className={`rounded-md border p-3 space-y-2 ${
+                analysis.antecedentRain
+                  ? SATURATION_STYLES[analysis.risk.soilSaturationLevel].container
+                  : 'bg-slate-50 border-slate-200'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-700">
+                    Lluvia acumulada (5 días)
+                  </p>
+                  {analysis.antecedentRain && (
+                    <p className="text-[10px] text-slate-500 truncate">
+                      {analysis.antecedentRain.windowLabel}
+                    </p>
+                  )}
+                </div>
+                <span className="font-mono tabular-nums text-base font-bold text-slate-900 shrink-0">
+                  {analysis.antecedentRain
+                    ? `${analysis.antecedentRain.accumulated5dMm.toFixed(1)} mm`
+                    : 'N/D'}
+                </span>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 pt-2 border-t border-black/5">
+                <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-700">
+                  Índice de Saturación del Suelo
+                </p>
+                {analysis.antecedentRain ? (
+                  <div className="text-right shrink-0">
+                    <p
+                      className={`text-xs font-bold inline-flex items-center gap-1.5 ${
+                        SATURATION_STYLES[analysis.risk.soilSaturationLevel].text
+                      }`}
+                    >
+                      <span
+                        className={`w-2 h-2 rounded-full ${
+                          SATURATION_STYLES[analysis.risk.soilSaturationLevel].dot
+                        }`}
+                        aria-hidden="true"
+                      />
+                      {analysis.risk.soilSaturationLabel}
+                    </p>
+                    <p className="text-[10px] font-mono tabular-nums text-slate-600">
+                      {analysis.risk.rainThresholdPctReduction > 0
+                        ? `Umbral lluvia −${analysis.risk.rainThresholdPctReduction}%`
+                        : 'Umbral estándar'}
+                    </p>
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-500">Sin datos</p>
+                )}
+              </div>
+            </div>
+
+            {/* Auditable 4-Subfactor Composite Risk Breakdown */}
+            <div className="space-y-2.5 pt-1">
+              <div className="flex items-baseline justify-between gap-2">
+                <p className="text-[11px] font-semibold tracking-wider text-slate-600 uppercase">
+                  Índice de Riesgo Compuesto
+                </p>
+                <span className="font-mono tabular-nums text-xs font-bold text-slate-900">
+                  {analysis.risk.score} / 100
+                </span>
+              </div>
+              <div className="rounded-md border border-slate-200 bg-slate-50/60 p-2.5 space-y-2.5">
+                {analysis.risk.subFactors.map((sf) => (
+                  <div key={sf.id} className="space-y-1">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="text-slate-800 font-medium truncate">
+                        {sf.label}{' '}
+                        <span className="text-[10px] font-mono text-slate-500">
+                          ({sf.weightPct}%)
+                        </span>
+                      </span>
+                      <span className="font-mono tabular-nums text-[11px] shrink-0 text-slate-900">
+                        <strong>{sf.score}</strong>/100{' '}
+                        <span className="text-slate-500">(+{sf.contribution.toFixed(1)})</span>
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full bg-slate-200/80 rounded-full overflow-hidden">
+                      <div
+                        className="h-full rounded-full transition-all duration-200"
+                        style={{
+                          width: `${sf.score}%`,
+                          backgroundColor:
+                            sf.score >= 66 ? '#b91c1c' : sf.score >= 36 ? '#d97706' : '#0284c7',
+                        }}
+                      />
+                    </div>
+                    <p className="text-[10px] text-slate-500 leading-tight">{sf.detail}</p>
+                  </div>
+                ))}
+                <div className="pt-1.5 border-t border-slate-200 flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-700">
+                  <span>Suma ponderada (100%)</span>
+                  <strong className="text-slate-900">{analysis.risk.score} / 100</strong>
+                </div>
               </div>
             </div>
 

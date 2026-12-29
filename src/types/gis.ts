@@ -19,18 +19,48 @@ export interface LatLngPoint {
   lng: number;
 }
 
+export type TerrainMorphology =
+  | 'PLANICIE'
+  | 'TERRENO_ONDULADO'
+  | 'DEPRESION_CONCAVA'
+  | 'LADERA_MODERADA'
+  | 'LADERA_PRONUNCIADA'
+  | 'ESCARPE_CRITICO';
+
+export type ElevationPointWithZ = LatLngPoint & { elev: number };
+
+export interface ElevationGrid3x3 {
+  nw: ElevationPointWithZ;
+  n: ElevationPointWithZ;
+  ne: ElevationPointWithZ;
+  w: ElevationPointWithZ;
+  c: ElevationPointWithZ;
+  e: ElevationPointWithZ;
+  sw: ElevationPointWithZ;
+  s: ElevationPointWithZ;
+  se: ElevationPointWithZ;
+}
+
 export interface ElevationCrossSample {
-  center: LatLngPoint & { elev: number };
-  north: LatLngPoint & { elev: number };
-  south: LatLngPoint & { elev: number };
-  east: LatLngPoint & { elev: number };
-  west: LatLngPoint & { elev: number };
+  center: ElevationPointWithZ;
+  north: ElevationPointWithZ;
+  south: ElevationPointWithZ;
+  east: ElevationPointWithZ;
+  west: ElevationPointWithZ;
+  grid: ElevationGrid3x3;
+  spacingM: number;
   spanNorthSouthM: number;
   spanEastWestM: number;
   slopePct: number;
   slopeDeg: number;
   aspectDeg: number | null;
   aspectLabel: string;
+  neighborsMeanElev: number;
+  tpiM: number;
+  isConcaveDepression: boolean;
+  morphology: TerrainMorphology;
+  morphologyLabel: string;
+  morphologyDetail: string;
 }
 
 export interface WaterwayDistanceResult {
@@ -38,6 +68,25 @@ export interface WaterwayDistanceResult {
   nearestName: string;
   nearestPoint: LatLngPoint;
   insideChannel: boolean;
+  featureTag: string;
+  featureTypeLabel: string;
+  hazardWeight: number;
+  hazardTierLabel: string;
+  isMajorHydraulic: boolean;
+}
+
+export interface DownstreamExposureResult {
+  referenceName: string;
+  referenceTag: string;
+  referenceDistanceM: number;
+  referenceElevM: number;
+  dropM: number;
+  isDownstream: boolean;
+}
+
+export interface CliffDistanceResult {
+  distanceM: number;
+  nearestName: string;
 }
 
 export interface SlopeZoneMatch {
@@ -47,6 +96,26 @@ export interface SlopeZoneMatch {
 
 export type RiskLevel = 'BAJO' | 'MEDIO' | 'CRITICO';
 export type HazardDominant = 'INUNDACION' | 'DESLAVE' | 'COMBINADO' | 'MINIMO';
+export type SoilSaturationLevel = 'BAJO' | 'MEDIO' | 'ALTO';
+
+export interface AntecedentRainfallData {
+  accumulated5dMm: number;
+  accumulated24hMm: number;
+  currentPrecipitationMmH: number;
+  saturationLevel: SoilSaturationLevel;
+  saturationLabel: string;
+  fetchedAt: string;
+  windowLabel: string;
+}
+
+export interface RiskSubFactorItem {
+  id: 'hidrografia' | 'topografia' | 'lluvia' | 'saturacion';
+  label: string;
+  score: number;
+  weightPct: number;
+  contribution: number;
+  detail: string;
+}
 
 export interface RiskAssessment {
   level: RiskLevel;
@@ -59,6 +128,13 @@ export interface RiskAssessment {
   diagnosis: string;
   actions: [string, string];
   triggers: string[];
+  antecedent5dMm: number | null;
+  soilSaturationLevel: SoilSaturationLevel;
+  soilSaturationLabel: string;
+  rainThresholdPctReduction: number;
+  effectiveRainScaleMm: number;
+  subFactors: RiskSubFactorItem[];
+  downstreamExposure: DownstreamExposureResult | null;
 }
 
 export interface PointAnalysis {
@@ -68,13 +144,20 @@ export interface PointAnalysis {
   lng: number;
   sample: ElevationCrossSample;
   waterway: WaterwayDistanceResult | null;
+  majorWaterwayRef: WaterwayDistanceResult | null;
+  majorWaterwayElevM: number | null;
+  cliffDistance: CliffDistanceResult | null;
   inSlopeZone: SlopeZoneMatch | null;
   rainfallMmUsed: number;
+  antecedentRain: AntecedentRainfallData | null;
   risk: RiskAssessment;
 }
 
 export interface LiveRainfallData {
   accumulated24hMm: number;
+  accumulated5dMm: number;
+  saturationLevel: SoilSaturationLevel;
+  saturationLabel: string;
   currentPrecipitationMmH: number;
   currentRainMmH: number;
   temperatureC: number | null;

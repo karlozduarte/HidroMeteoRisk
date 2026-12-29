@@ -16,9 +16,14 @@ import {
   checkInsideSlopeZone,
   classifyUploadedGeoJsonCategory,
   countGeoJsonFeatures,
+  minDistanceToCliffs,
   minDistanceToWaterways,
 } from './utils/geoMath';
-import { fetchElevationCross, fetchRealRainfallEnsenada } from './utils/openMeteo';
+import {
+  fetchAntecedentRainfallAtPoint,
+  fetchElevationCrossWithRef,
+  fetchRealRainfallEnsenada,
+} from './utils/openMeteo';
 import { fetchOsmWaterwaysInBounds, type MapBoundsBox } from './utils/overpass';
 import { evaluateHydroRisk } from './utils/riskEngine';
 
@@ -72,16 +77,29 @@ export default function App() {
     ): PointAnalysis => {
       const point = { lat: base.lat, lng: base.lng };
       const waterway = minDistanceToWaterways(point, nextLayers);
+      const majorRef = minDistanceToWaterways(point, nextLayers, { majorOnly: true });
+      const keepMajorRef =
+        majorRef && base.majorWaterwayRef && majorRef.nearestName === base.majorWaterwayRef.nearestName
+          ? base.majorWaterwayElevM
+          : null;
+      const cliffDistance = minDistanceToCliffs(point, nextLayers);
       const inSlopeZone = checkInsideSlopeZone(point, nextLayers);
       const risk = evaluateHydroRisk({
         rainfallMm: nextRainfall,
+        antecedent5dMm: base.antecedentRain?.accumulated5dMm ?? null,
         sample: base.sample,
         waterway,
+        majorWaterwayRef: majorRef,
+        majorWaterwayElevM: keepMajorRef,
+        cliffDistance,
         inSlopeZone,
       });
       return {
         ...base,
         waterway,
+        majorWaterwayRef: majorRef,
+        majorWaterwayElevM: keepMajorRef,
+        cliffDistance,
         inSlopeZone,
         rainfallMmUsed: nextRainfall,
         risk,
@@ -109,13 +127,28 @@ export default function App() {
       setMobileTab('reporte');
 
       try {
-        const sample = await fetchElevationCross(point);
         const waterway = minDistanceToWaterways(point, layers);
+        const majorWaterwayRef = minDistanceToWaterways(point, layers, { majorOnly: true });
+        const refPointForDownstream =
+          majorWaterwayRef && !majorWaterwayRef.insideChannel && majorWaterwayRef.distanceM <= 500
+            ? majorWaterwayRef.nearestPoint
+            : null;
+        const cliffDistance = minDistanceToCliffs(point, layers);
         const inSlopeZone = checkInsideSlopeZone(point, layers);
+
+        const [{ sample, hydraulicRefElevM }, antecedentRain] = await Promise.all([
+          fetchElevationCrossWithRef(point, refPointForDownstream),
+          fetchAntecedentRainfallAtPoint(point).catch(() => null),
+        ]);
+
         const risk = evaluateHydroRisk({
           rainfallMm,
+          antecedent5dMm: antecedentRain?.accumulated5dMm ?? null,
           sample,
           waterway,
+          majorWaterwayRef,
+          majorWaterwayElevM: hydraulicRefElevM,
+          cliffDistance,
           inSlopeZone,
         });
 
@@ -130,8 +163,12 @@ export default function App() {
           lng: point.lng,
           sample,
           waterway,
+          majorWaterwayRef,
+          majorWaterwayElevM: hydraulicRefElevM,
+          cliffDistance,
           inSlopeZone,
           rainfallMmUsed: rainfallMm,
+          antecedentRain,
           risk,
         };
 
@@ -167,6 +204,21 @@ export default function App() {
     } finally {
       setRainLoading(false);
     }
+  }, []);
+
+  // Load initial 5-day rainfall & soil saturation context without altering the simulation slider
+  useEffect(() => {
+    let active = true;
+    fetchRealRainfallEnsenada()
+      .then((data) => {
+        if (active) setLiveRain(data);
+      })
+      .catch(() => {
+        // Silent fallback on startup; user can retry via "Obtener Lluvia Real"
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const handleLoadBaseLayers = useCallback(() => {
@@ -458,6 +510,7 @@ export default function App() {
           <ExecutivePanel
             analysis={analysis}
             history={history}
+            liveRain={liveRain}
             loading={analysisLoading}
             error={analysisError}
             gpsLoading={gpsLoading}

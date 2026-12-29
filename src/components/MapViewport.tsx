@@ -687,12 +687,33 @@ export function MapViewport({
     const { north, south, east, west, center } = analysis.sample;
 
     // 50 m sampling cross axes
+    const { grid } = analysis.sample;
+
+    // 3x3 elevation sampling grid frame (~60 x 60 m, 30 m spacing)
+    L.polygon(
+      [
+        [grid.nw.lat, grid.nw.lng],
+        [grid.ne.lat, grid.ne.lng],
+        [grid.se.lat, grid.se.lng],
+        [grid.sw.lat, grid.sw.lng],
+      ],
+      {
+        color: analysis.sample.isConcaveDepression ? '#0284c7' : '#334155',
+        weight: 1.25,
+        dashArray: '3 3',
+        fillColor: analysis.sample.isConcaveDepression ? '#38bdf8' : 'transparent',
+        fillOpacity: analysis.sample.isConcaveDepression ? 0.12 : 0,
+        opacity: 0.85,
+        interactive: false,
+      }
+    ).addTo(group);
+
     L.polyline(
       [
         [south.lat, south.lng],
         [north.lat, north.lng],
       ],
-      { color: '#334155', weight: 1.25, dashArray: '3 3', opacity: 0.85, interactive: false }
+      { color: '#475569', weight: 1, dashArray: '2 3', opacity: 0.75, interactive: false }
     ).addTo(group);
 
     L.polyline(
@@ -700,18 +721,22 @@ export function MapViewport({
         [west.lat, west.lng],
         [east.lat, east.lng],
       ],
-      { color: '#334155', weight: 1.25, dashArray: '3 3', opacity: 0.85, interactive: false }
+      { color: '#475569', weight: 1, dashArray: '2 3', opacity: 0.75, interactive: false }
     ).addTo(group);
 
-    // The 4 satellite elevation sample nodes
+    // The 8 surrounding elevation sample nodes of the 3x3 matrix
     [
-      { p: north, lbl: `N: ${north.elev.toFixed(1)} m` },
-      { p: south, lbl: `S: ${south.elev.toFixed(1)} m` },
-      { p: east, lbl: `E: ${east.elev.toFixed(1)} m` },
-      { p: west, lbl: `O: ${west.elev.toFixed(1)} m` },
+      { p: grid.nw, lbl: `NO: ${grid.nw.elev.toFixed(1)} m` },
+      { p: grid.n, lbl: `N: ${grid.n.elev.toFixed(1)} m` },
+      { p: grid.ne, lbl: `NE: ${grid.ne.elev.toFixed(1)} m` },
+      { p: grid.w, lbl: `O: ${grid.w.elev.toFixed(1)} m` },
+      { p: grid.e, lbl: `E: ${grid.e.elev.toFixed(1)} m` },
+      { p: grid.sw, lbl: `SO: ${grid.sw.elev.toFixed(1)} m` },
+      { p: grid.s, lbl: `S: ${grid.s.elev.toFixed(1)} m` },
+      { p: grid.se, lbl: `SE: ${grid.se.elev.toFixed(1)} m` },
     ].forEach(({ p, lbl }) => {
       L.circleMarker([p.lat, p.lng], {
-        radius: 3.5,
+        radius: 3.2,
         color: '#0f172a',
         fillColor: '#ffffff',
         fillOpacity: 1,
@@ -775,12 +800,17 @@ export function MapViewport({
       })
       .bindPopup(
         `<div>
-          <div style="font-weight:700;color:${color};margin-bottom:2px;">${analysis.risk.label} (${analysis.risk.score}/100)</div>
+          <div style="font-weight:700;color:${color};margin-bottom:2px;">Índice compuesto: ${analysis.risk.score}/100 · ${analysis.risk.label}</div>
           <div style="font-family:'IBM Plex Mono',monospace;font-size:11px;color:#334155;">
             Altitud: ${center.elev.toFixed(1)} msnm<br/>
-            Pendiente: ${analysis.sample.slopePct.toFixed(1)}% (${analysis.sample.slopeDeg.toFixed(1)}°)
+            Pendiente: ${analysis.sample.slopeDeg.toFixed(1)}° (${analysis.sample.slopePct.toFixed(1)}%)<br/>
+            Morfología: ${analysis.sample.morphologyLabel}${
+              analysis.risk.downstreamExposure?.isDownstream
+                ? `<br/>Aguas abajo: −${analysis.risk.downstreamExposure.dropM.toFixed(1)} m`
+                : ''
+            }
           </div>
-          <div style="font-size:10px;color:#64748b;margin-top:4px;">Arrastra este marcador para reubicar el análisis.</div>
+          <div style="font-size:10px;color:#64748b;margin-top:4px;">Matriz 3×3 (Horn) · Arrastra para reubicar.</div>
         </div>`
       );
 
