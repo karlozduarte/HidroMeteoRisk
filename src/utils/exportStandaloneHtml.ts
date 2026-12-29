@@ -56,6 +56,8 @@ export function downloadStandaloneHtml(currentLayers: GisLayerRecord[], rainfall
     .metric .val { font-size: 15px; font-weight: 600; margin-top: 2px; }
     .metric .sub { font-size: 10px; color: #64748b; }
     .msg { font-size: 11px; color: #475569; line-height: 1.45; }
+    #featureTip { position: absolute; top: 0; left: 0; z-index: 1050; pointer-events: none; display: none; max-width: 244px; min-width: 160px; background: rgba(255,255,255,0.96); border: 1px solid #cbd5e1; border-radius: 6px; padding: 7px 10px; box-shadow: 0 4px 12px rgba(15,23,42,0.14); font-size: 11px; line-height: 1.35; color: #334155; }
+    #featureTip strong { display: block; font-size: 12px; color: #0f172a; margin-bottom: 2px; }
     .action-item { font-size: 12px; line-height: 1.45; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 8px 10px; }
     @media (max-width: 1024px) {
       main { grid-template-columns: 1fr; overflow-y: auto; }
@@ -101,7 +103,7 @@ export function downloadStandaloneHtml(currentLayers: GisLayerRecord[], rainfall
           <p class="msg"><strong style="color:#b91c1c;">Crítico (66–100):</strong> Alto riesgo de inundación o deslave.</p>
         </div>
       </aside>
-      <div id="map"></div>
+      <div style="position:relative;min-height:0;width:100%;height:100%;"><div id="map"></div><div id="featureTip"></div></div>
       <aside class="right">
         <h2>Reporte Ejecutivo</h2>
         <div id="reportContainer" class="msg">Haz clic en cualquier punto del mapa para consultar una matriz 3×3 de 9 elevaciones (cada 30 m, método de Horn) en Open-Meteo Elevation y generar el diagnóstico técnico.</div>
@@ -131,23 +133,77 @@ export function downloadStandaloneHtml(currentLayers: GisLayerRecord[], rainfall
         if (!layer.visible) return;
         count++;
         L.geoJSON(layer.data, {
+          interactive: false,
           style: f => {
             const isLine = f.geometry.type === 'LineString' || f.geometry.type === 'MultiLineString';
             return {
               color: layer.color || '#0369a1',
               weight: isLine ? 3.5 : 1.5,
               fillColor: layer.fillColor || layer.color || '#38bdf8',
-              fillOpacity: isLine ? 0 : 0.22
+              fillOpacity: isLine ? 0 : 0.22,
+              interactive: false
             };
           },
-          onEachFeature: (f, fl) => {
-            const p = f.properties || {};
-            fl.bindPopup('<strong>' + (p.nombre || p.name || layer.name) + '</strong><br/>' + (p.descripcion || p.tipo || ''));
-          }
+          pointToLayer: (_f, latlng) => L.circleMarker(latlng, {
+            radius: 5,
+            color: layer.color || '#0369a1',
+            fillColor: layer.fillColor || layer.color || '#38bdf8',
+            fillOpacity: 0.85,
+            weight: 1.5,
+            interactive: false
+          })
         }).addTo(dataGroup);
       });
       document.getElementById('layerStatus').textContent = count + ' capas activas en el mapa.';
     }
+
+    const tipEl = document.getElementById('featureTip');
+    function escapeHtmlStr(s) {
+      return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+    }
+    function findHoverFeature(p, tolM) {
+      let bestLine = null, hitPoly = null;
+      for (let li = activeLayers.length - 1; li >= 0; li--) {
+        const layer = activeLayers[li];
+        if (!layer.visible) continue;
+        const feats = extractFeatures(layer.data);
+        for (let fi = feats.length - 1; fi >= 0; fi--) {
+          const f = feats[fi], g = f.geometry;
+          if (!g) continue;
+          const pr = f.properties || {};
+          const title = pr.nombre || pr.name || layer.name;
+          const desc = pr.tipo || pr.descripcion || pr.description || '';
+          const checkL = coords => {
+            for (let i = 0; i < coords.length - 1; i++) {
+              const r = pointToSeg(p, {lat: coords[i][1], lng: coords[i][0]}, {lat: coords[i+1][1], lng: coords[i+1][0]});
+              if (r.dist <= tolM && (!bestLine || r.dist < bestLine.dist)) bestLine = { dist: r.dist, title, desc };
+            }
+          };
+          if (g.type === 'LineString') checkL(g.coordinates);
+          else if (g.type === 'MultiLineString') g.coordinates.forEach(checkL);
+          else if (!hitPoly && g.type === 'Polygon' && pointInRing(p, g.coordinates[0])) hitPoly = { title, desc };
+          else if (!hitPoly && g.type === 'MultiPolygon') {
+            for (const poly of g.coordinates) {
+              if (pointInRing(p, poly[0])) { hitPoly = { title, desc }; break; }
+            }
+          }
+        }
+      }
+      return bestLine || hitPoly;
+    }
+    map.on('movestart zoomstart mouseout', () => { tipEl.style.display = 'none'; });
+    map.on('mousemove', e => {
+      const mpp = 156543.03392 * Math.cos(e.latlng.lat * Math.PI / 180) / Math.pow(2, map.getZoom());
+      const hit = findHoverFeature({ lat: e.latlng.lat, lng: e.latlng.lng }, Math.max(8, mpp * 9));
+      if (!hit) { tipEl.style.display = 'none'; return; }
+      tipEl.innerHTML = '<strong>' + escapeHtmlStr(hit.title) + '</strong>' + (hit.desc ? '<div>' + escapeHtmlStr(hit.desc) + '</div>' : '');
+      tipEl.style.display = 'block';
+      const sz = map.getSize();
+      let tx = e.containerPoint.x + 14, ty = e.containerPoint.y - 76;
+      if (tx + 250 > sz.x) tx = Math.max(8, e.containerPoint.x - 256);
+      if (ty < 8) ty = Math.min(sz.y - 40, e.containerPoint.y + 16);
+      tipEl.style.transform = 'translate3d(' + Math.round(tx) + 'px,' + Math.round(ty) + 'px,0)';
+    });
 
     function haversine(a, b) {
       const R = 6371000, d2r = Math.PI / 180;
@@ -311,11 +367,11 @@ export function downloadStandaloneHtml(currentLayers: GisLayerRecord[], rainfall
       const dom = flood >= slide ? 'inundación' : 'deslave';
 
       overlayGroup.clearLayers();
-      L.polygon([[pts.nw.lat, pts.nw.lng], [pts.ne.lat, pts.ne.lng], [pts.se.lat, pts.se.lng], [pts.sw.lat, pts.sw.lng]], { color: isConcave ? '#0284c7' : '#334155', weight: 1.2, dashArray: '3 3', fillColor: isConcave ? '#38bdf8' : 'transparent', fillOpacity: isConcave ? 0.12 : 0 }).addTo(overlayGroup);
+      L.polygon([[pts.nw.lat, pts.nw.lng], [pts.ne.lat, pts.ne.lng], [pts.se.lat, pts.se.lng], [pts.sw.lat, pts.sw.lng]], { color: isConcave ? '#0284c7' : '#334155', weight: 1.2, dashArray: '3 3', fillColor: isConcave ? '#38bdf8' : 'transparent', fillOpacity: isConcave ? 0.12 : 0, interactive: false }).addTo(overlayGroup);
       if (ww && !ww.inside) {
-        L.polyline([[p.lat, p.lng], [ww.point.lat, ww.point.lng]], { color: '#0369a1', weight: 2, dashArray: '6 4' }).addTo(overlayGroup);
+        L.polyline([[p.lat, p.lng], [ww.point.lat, ww.point.lng]], { color: '#0369a1', weight: 2, dashArray: '6 4', interactive: false }).addTo(overlayGroup);
       }
-      L.circleMarker([p.lat, p.lng], { radius: 8, color, fillColor: color, fillOpacity: 0.9, weight: 2 }).addTo(overlayGroup);
+      L.circleMarker([p.lat, p.lng], { radius: 8, color, fillColor: color, fillOpacity: 0.9, weight: 2, interactive: false }).addTo(overlayGroup);
 
       const actions = level === 'CRITICO'
         ? (dom === 'inundación'

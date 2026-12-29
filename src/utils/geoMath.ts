@@ -650,3 +650,114 @@ export function classifyUploadedGeoJsonCategory(obj: GeoJsonObject): GisLayerRec
   if (hasWaterHint || hasLine) return 'waterway';
   return 'custom';
 }
+
+export interface HoveredFeatureInfo {
+  title: string;
+  typeLabel: string;
+  tags: string[];
+  description: string;
+  layerCategory: GisLayerRecord['category'];
+}
+
+function buildHoveredFeatureInfo(
+  feature: Feature,
+  layer: GisLayerRecord
+): HoveredFeatureInfo {
+  const props = (feature.properties || {}) as Record<string, unknown>;
+  const title = getFeatureDisplayName(feature, layer.name);
+  const typeLabel = getFeatureTypeLabel(props);
+  const rawDesc = props.descripcion ?? props.description ?? props.riesgoBase ?? '';
+  const description = typeof rawDesc === 'string' ? rawDesc : String(rawDesc || '');
+
+  const tags: string[] = [];
+  if (props.intermittent === 'yes') tags.push('Intermitente');
+  if (props.tunnel === 'culvert') tags.push('Entubado / alcantarilla');
+  if (props.height) tags.push(`Altura: ${String(props.height)} m`);
+  if (props.width) tags.push(`Ancho: ${String(props.width)} m`);
+
+  return {
+    title: String(title),
+    typeLabel: typeLabel && typeLabel !== title ? typeLabel : '',
+    tags,
+    description,
+    layerCategory: layer.category,
+  };
+}
+
+function minDistanceToLineCoords(p: LatLngPoint, coords: Position[]): number {
+  let best = Infinity;
+  for (let i = 0; i < coords.length - 1; i++) {
+    const a = { lat: coords[i][1], lng: coords[i][0] };
+    const b = { lat: coords[i + 1][1], lng: coords[i + 1][0] };
+    const d = pointToSegmentNearest(p, a, b).distanceM;
+    if (d < best) best = d;
+  }
+  return best;
+}
+
+/**
+ * Pure geometric hit-test for non-interactive hover tooltips so map clicks
+ * always pass straight through to Leaflet's map container without SVG interception.
+ * Priority: Points -> Lines (within tolerance) -> Polygons (exact containment).
+ */
+export function findFeatureAtPoint(
+  p: LatLngPoint,
+  layers: GisLayerRecord[],
+  lineToleranceM: number
+): HoveredFeatureInfo | null {
+  let bestPoint: { dist: number; info: HoveredFeatureInfo } | null = null;
+  let bestLine: { dist: number; info: HoveredFeatureInfo } | null = null;
+  let hitPolygon: HoveredFeatureInfo | null = null;
+
+  const pointTolM = lineToleranceM * 1.4;
+
+  // Iterate top-to-bottom (reverse render order) so upper layers win ties
+  for (let li = layers.length - 1; li >= 0; li--) {
+    const layer = layers[li];
+    if (!layer.visible) continue;
+    const features = extractFeatures(layer.data);
+
+    for (let fi = features.length - 1; fi >= 0; fi--) {
+      const feature = features[fi];
+      const geom = feature.geometry;
+      if (!geom) continue;
+
+      if (geom.type === 'Point') {
+        const d = haversineMeters(p, { lat: geom.coordinates[1], lng: geom.coordinates[0] });
+        if (d <= pointTolM && (!bestPoint || d < bestPoint.dist)) {
+          bestPoint = { dist: d, info: buildHoveredFeatureInfo(feature, layer) };
+        }
+      } else if (geom.type === 'LineString') {
+        const d = minDistanceToLineCoords(p, geom.coordinates);
+        if (d <= lineToleranceM && (!bestLine || d < bestLine.dist)) {
+          bestLine = { dist: d, info: buildHoveredFeatureInfo(feature, layer) };
+        }
+      } else if (geom.type === 'MultiLineString') {
+        let minD = Infinity;
+        for (const line of geom.coordinates) {
+          const d = minDistanceToLineCoords(p, line);
+          if (d < minD) minD = d;
+        }
+        if (minD <= lineToleranceM && (!bestLine || minD < bestLine.dist)) {
+          bestLine = { dist: minD, info: buildHoveredFeatureInfo(feature, layer) };
+        }
+      } else if (!hitPolygon && geom.type === 'Polygon') {
+        if (pointInPolygonCoords(p, geom.coordinates)) {
+          hitPolygon = buildHoveredFeatureInfo(feature, layer);
+        }
+      } else if (!hitPolygon && geom.type === 'MultiPolygon') {
+        for (const poly of geom.coordinates) {
+          if (pointInPolygonCoords(p, poly)) {
+            hitPolygon = buildHoveredFeatureInfo(feature, layer);
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  if (bestPoint) return bestPoint.info;
+  if (bestLine) return bestLine.info;
+  return hitPolygon;
+}
+

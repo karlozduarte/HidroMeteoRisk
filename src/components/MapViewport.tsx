@@ -6,7 +6,7 @@ import {
   ENSENADA_DEFAULT_ZOOM,
   MAX_LOCAL_BASIN_DISTANCE_M,
 } from '../data/ensenadaLayers';
-import { getFeatureDisplayName, getFeatureTypeLabel } from '../utils/geoMath';
+import { findFeatureAtPoint, type HoveredFeatureInfo } from '../utils/geoMath';
 import type { MapBoundsBox } from '../utils/overpass';
 import type {
   BasemapType,
@@ -72,37 +72,6 @@ function createRiskMarkerIcon(color: string): L.DivIcon {
   });
 }
 
-function escapeHtml(raw: string): string {
-  return raw
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
-function buildFeaturePopupHtml(feature: GeoJSON.Feature, layerName: string): string {
-  const props = feature.properties || {};
-  const title = getFeatureDisplayName(feature, layerName);
-  const typeLabel = getFeatureTypeLabel(props);
-  const desc = props.descripcion || props.description || props.riesgoBase || '';
-
-  const tags: string[] = [];
-  if (props.intermittent === 'yes') tags.push('Intermitente');
-  if (props.tunnel === 'culvert') tags.push('Entubado / alcantarilla');
-  if (props.height) tags.push(`Altura: ${String(props.height)} m`);
-  if (props.width) tags.push(`Ancho: ${String(props.width)} m`);
-
-  return `
-    <div style="min-width:170px;max-width:240px;">
-      <div style="font-weight:700;font-size:12px;color:#0f172a;margin-bottom:2px;">${escapeHtml(String(title))}</div>
-      ${typeLabel && typeLabel !== title ? `<div style="font-size:11px;color:#475569;margin-bottom:3px;">${escapeHtml(typeLabel)}</div>` : ''}
-      ${tags.length ? `<div style="font-size:10px;color:#0369a1;margin-bottom:3px;">${escapeHtml(tags.join(' · '))}</div>` : ''}
-      ${desc ? `<div style="font-size:11px;color:#334155;line-height:1.35;">${escapeHtml(String(desc))}</div>` : ''}
-    </div>
-  `;
-}
-
 export function MapViewport({
   layers,
   analysis,
@@ -126,6 +95,10 @@ export function MapViewport({
   const boxOverlayRef = useRef<HTMLDivElement>(null);
   const boxPreviewRef = useRef<HTMLDivElement>(null);
   const boxSizeBadgeRef = useRef<HTMLDivElement>(null);
+  const hoverTooltipRef = useRef<HTMLDivElement>(null);
+  const hoverKeyRef = useRef<string>('');
+  const hoverPosRef = useRef<{ x: number; y: number } | null>(null);
+  const layersRef = useRef<GisLayerRecord[]>(layers);
   const leafletLayersByIdRef = useRef<Map<string, L.GeoJSON>>(new Map());
   const onMapClickRef = useRef(onMapClick);
   const onBoundsChangeRef = useRef(onBoundsChange);
@@ -136,8 +109,13 @@ export function MapViewport({
 
   const [basemap, setBasemap] = useState<BasemapType>('osm');
   const [cursorCoord, setCursorCoord] = useState<LatLngPoint | null>(null);
+  const [hoveredInfo, setHoveredInfo] = useState<HoveredFeatureInfo | null>(null);
   const [zoomLevel, setZoomLevel] = useState<number>(ENSENADA_DEFAULT_ZOOM);
   const [boxZoomMode, setBoxZoomMode] = useState<boolean>(false);
+
+  useEffect(() => {
+    layersRef.current = layers;
+  }, [layers]);
 
   useEffect(() => {
     onMapClickRef.current = onMapClick;
@@ -149,6 +127,10 @@ export function MapViewport({
 
   useEffect(() => {
     boxZoomModeRef.current = boxZoomMode;
+    if (boxZoomMode) {
+      hoverKeyRef.current = '';
+      setHoveredInfo(null);
+    }
     const map = mapRef.current;
     if (!map) return;
 
@@ -160,6 +142,13 @@ export function MapViewport({
       map.doubleClickZoom.enable();
     }
   }, [boxZoomMode]);
+
+  useEffect(() => {
+    const el = hoverTooltipRef.current;
+    const pos = hoverPosRef.current;
+    if (!el || !pos || !hoveredInfo) return;
+    el.style.transform = `translate3d(${pos.x}px, ${pos.y}px, 0)`;
+  }, [hoveredInfo]);
 
   // Initialize Leaflet map once
   useEffect(() => {
@@ -215,11 +204,62 @@ export function MapViewport({
       onMapClickRef.current({ lat: e.latlng.lat, lng: e.latlng.lng });
     });
 
+    const clearHover = () => {
+      hoverKeyRef.current = '';
+      hoverPosRef.current = null;
+      setHoveredInfo(null);
+    };
+
+    map.on('movestart', clearHover);
+    map.on('zoomstart', clearHover);
+
     map.on('mousemove', (e: L.LeafletMouseEvent) => {
       setCursorCoord({ lat: e.latlng.lat, lng: e.latlng.lng });
+      if (boxZoomModeRef.current) {
+        clearHover();
+        return;
+      }
+
+      // Convert ~9 px tolerance to meters at current zoom & latitude for line/point hover
+      const metersPerPx =
+        (156543.03392 * Math.cos((e.latlng.lat * Math.PI) / 180)) / Math.pow(2, map.getZoom());
+      const tolM = Math.max(8, metersPerPx * 9);
+      const hit = findFeatureAtPoint(
+        { lat: e.latlng.lat, lng: e.latlng.lng },
+        layersRef.current,
+        tolM
+      );
+
+      if (!hit) {
+        if (hoverKeyRef.current !== '') clearHover();
+        return;
+      }
+
+      const size = map.getSize();
+      const tipW = 248;
+      const tipH = 88;
+      let tx = e.containerPoint.x + 14;
+      let ty = e.containerPoint.y - tipH - 10;
+      if (tx + tipW > size.x - 8) tx = Math.max(8, e.containerPoint.x - tipW - 14);
+      if (ty < 8) ty = Math.min(size.y - 40, e.containerPoint.y + 16);
+      hoverPosRef.current = { x: Math.round(tx), y: Math.round(ty) };
+
+      const el = hoverTooltipRef.current;
+      if (el) {
+        el.style.transform = `translate3d(${Math.round(tx)}px, ${Math.round(ty)}px, 0)`;
+      }
+
+      const key = `${hit.layerCategory}|${hit.title}|${hit.typeLabel}|${hit.description}`;
+      if (key !== hoverKeyRef.current) {
+        hoverKeyRef.current = key;
+        setHoveredInfo(hit);
+      }
     });
 
-    map.on('mouseout', () => setCursorCoord(null));
+    map.on('mouseout', () => {
+      setCursorCoord(null);
+      clearHover();
+    });
 
     const handleResize = () => {
       if (resizeRafRef.current !== null) {
@@ -532,6 +572,7 @@ export function MapViewport({
       if (!layer.visible) continue;
 
       const geoLayer = L.geoJSON(layer.data, {
+        interactive: false,
         style: (feature) => {
           const isLine =
             feature?.geometry?.type === 'LineString' ||
@@ -544,6 +585,7 @@ export function MapViewport({
               opacity: 0.92,
               fillColor: layer.fillColor ?? '#38bdf8',
               fillOpacity: isLine ? 0 : 0.32,
+              interactive: false,
             };
           }
           if (layer.category === 'floodzone') {
@@ -554,6 +596,7 @@ export function MapViewport({
               opacity: 0.85,
               fillColor: layer.fillColor ?? '#38bdf8',
               fillOpacity: 0.22,
+              interactive: false,
             };
           }
           if (layer.category === 'slope') {
@@ -564,6 +607,7 @@ export function MapViewport({
               dashArray: isLine ? '4 3' : undefined,
               fillColor: layer.fillColor ?? '#fb923c',
               fillOpacity: isLine ? 0 : 0.24,
+              interactive: false,
             };
           }
           return {
@@ -572,6 +616,7 @@ export function MapViewport({
             opacity: 0.9,
             fillColor: layer.fillColor ?? layer.color,
             fillOpacity: 0.2,
+            interactive: false,
           };
         },
         pointToLayer: (_feature, latlng) =>
@@ -581,10 +626,8 @@ export function MapViewport({
             fillColor: layer.fillColor ?? layer.color,
             fillOpacity: 0.85,
             weight: 1.5,
+            interactive: false,
           }),
-        onEachFeature: (feature, fLayer) => {
-          fLayer.bindPopup(buildFeaturePopupHtml(feature, layer.name));
-        },
       });
 
       geoLayer.addTo(group);
@@ -677,6 +720,7 @@ export function MapViewport({
         fillColor: '#ffffff',
         fillOpacity: 1,
         weight: 2,
+        interactive: false,
       }).addTo(group);
       return;
     }
@@ -734,16 +778,15 @@ export function MapViewport({
       { p: grid.sw, lbl: `SO: ${grid.sw.elev.toFixed(1)} m` },
       { p: grid.s, lbl: `S: ${grid.s.elev.toFixed(1)} m` },
       { p: grid.se, lbl: `SE: ${grid.se.elev.toFixed(1)} m` },
-    ].forEach(({ p, lbl }) => {
+    ].forEach(({ p }) => {
       L.circleMarker([p.lat, p.lng], {
         radius: 3.2,
         color: '#0f172a',
         fillColor: '#ffffff',
         fillOpacity: 1,
         weight: 1.5,
-      })
-        .bindTooltip(lbl, { direction: 'top', offset: [0, -4] })
-        .addTo(group);
+        interactive: false,
+      }).addTo(group);
     });
 
     // Dashed connector line to nearest waterway ONLY if within local sub-basin (<= 2.5 km)
@@ -784,6 +827,7 @@ export function MapViewport({
         fillColor: '#38bdf8',
         fillOpacity: 1,
         weight: 1.5,
+        interactive: false,
       }).addTo(group);
     }
 
@@ -854,6 +898,32 @@ export function MapViewport({
       }`}
     >
       <div ref={containerRef} className="absolute inset-0 z-0" />
+
+      {/* Non-interactive floating hover card for vector features (never blocks clicks) */}
+      {hoveredInfo && !boxZoomMode && (
+        <div
+          ref={hoverTooltipRef}
+          aria-hidden="true"
+          className="absolute top-0 left-0 z-[1050] pointer-events-none max-w-[244px] min-w-[165px] rounded-md bg-white/95 backdrop-blur-xs border border-slate-300 shadow-md px-2.5 py-2 text-left will-change-transform"
+        >
+          <div className="font-bold text-xs text-slate-900 leading-snug">{hoveredInfo.title}</div>
+          {hoveredInfo.typeLabel && (
+            <div className="text-[11px] text-slate-600 mt-0.5 leading-snug">
+              {hoveredInfo.typeLabel}
+            </div>
+          )}
+          {hoveredInfo.tags.length > 0 && (
+            <div className="text-[10px] text-sky-700 font-medium mt-0.5">
+              {hoveredInfo.tags.join(' · ')}
+            </div>
+          )}
+          {hoveredInfo.description && (
+            <div className="text-[11px] text-slate-700 mt-1 leading-snug">
+              {hoveredInfo.description}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Dedicated native drag overlay for box-zoom (above Leaflet panes, below HUD controls) */}
       {boxZoomMode && (

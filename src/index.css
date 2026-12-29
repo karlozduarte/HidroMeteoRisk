@@ -78,6 +78,10 @@
   color: #0f172a;
 }
 
+.gis-map-container .leaflet-tooltip {
+  pointer-events: none !important;
+}
+
 .leaflet-tooltip.distance-badge-tooltip {
   background: #0f172a;
   color: #f8fafc;
