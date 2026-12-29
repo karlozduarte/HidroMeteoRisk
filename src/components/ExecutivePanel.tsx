@@ -1,12 +1,15 @@
+import { useEffect, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
   Crosshair,
+  Info,
   Loader2,
   MapPin,
   Navigation,
   ShieldAlert,
   ShieldCheck,
+  X,
   ZoomIn,
 } from 'lucide-react';
 import { MAX_LOCAL_BASIN_DISTANCE_M, QUICK_TEST_POINTS } from '../data/ensenadaLayers';
@@ -290,6 +293,308 @@ function ElevationCrossChart({ analysis }: { analysis: PointAnalysis }) {
   );
 }
 
+function ModelInfoModal({ onClose }: { onClose: () => void }) {
+  const [tab, setTab] = useState<'modelo' | 'controles'>('modelo');
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
+  return (
+    <div
+      className="fixed inset-0 z-[2000] bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="model-info-title"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-xl max-h-[85vh] bg-white border border-slate-200 rounded-lg shadow-xl flex flex-col overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Header */}
+        <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <Info className="w-4 h-4 text-sky-700 shrink-0" aria-hidden="true" />
+            <h3 id="model-info-title" className="text-sm font-bold text-slate-900 truncate">
+              Guía del Monitor y del Modelo de Riesgo
+            </h3>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Cerrar información"
+            className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-md transition-colors cursor-pointer"
+          >
+            <X className="w-4 h-4" aria-hidden="true" />
+          </button>
+        </div>
+
+        {/* Tabs */}
+        <div className="grid grid-cols-2 border-b border-slate-200 bg-slate-50 shrink-0">
+          <button
+            type="button"
+            onClick={() => setTab('modelo')}
+            className={`py-2.5 text-xs font-semibold border-b-2 transition-colors cursor-pointer ${
+              tab === 'modelo'
+                ? 'border-sky-700 text-sky-800 bg-white'
+                : 'border-transparent text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Cómo funciona el modelo
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('controles')}
+            className={`py-2.5 text-xs font-semibold border-b-2 transition-colors cursor-pointer ${
+              tab === 'controles'
+                ? 'border-sky-700 text-sky-800 bg-white'
+                : 'border-transparent text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Cómo funcionan los controles
+          </button>
+        </div>
+
+        {/* Body */}
+        <div className="p-4 overflow-y-auto space-y-4 text-xs text-slate-700 leading-relaxed">
+          {tab === 'modelo' ? (
+            <>
+              <div className="space-y-1.5">
+                <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-900">
+                  1. Índice de Riesgo Compuesto (0 a 100)
+                </h4>
+                <p>
+                  Cada punto evaluado recibe una calificación auditable formada por la suma
+                  ponderada de 4 sub-factores independientes:
+                </p>
+                <div className="rounded-md border border-slate-200 bg-slate-50 p-2.5 space-y-1.5">
+                  <div className="flex justify-between gap-2">
+                    <span className="font-semibold text-slate-900">Hidrografía</span>
+                    <span className="font-mono tabular-nums font-semibold text-sky-800">30%</span>
+                  </div>
+                  <p className="text-[11px] text-slate-600">
+                    Distancia al elemento hídrico más cercano, peso según su etiqueta OSM/GeoJSON y
+                    exposición adicional si el punto está aguas abajo.
+                  </p>
+                  <div className="flex justify-between gap-2 pt-1 border-t border-slate-200/80">
+                    <span className="font-semibold text-slate-900">Lluvia Actual / Simulada</span>
+                    <span className="font-mono tabular-nums font-semibold text-sky-800">30%</span>
+                  </div>
+                  <p className="text-[11px] text-slate-600">
+                    Precipitación del deslizador (0–150 mm) normalizada frente al umbral efectivo
+                    ajustado por la saturación previa del suelo.
+                  </p>
+                  <div className="flex justify-between gap-2 pt-1 border-t border-slate-200/80">
+                    <span className="font-semibold text-slate-900">Topografía / Pendiente</span>
+                    <span className="font-mono tabular-nums font-semibold text-sky-800">25%</span>
+                  </div>
+                  <p className="text-[11px] text-slate-600">
+                    Pendiente calculada con una matriz 3×3 (cada 30 m) usando el método de Horn,
+                    cota baja, laderas vulnerables, acantilados (≤ 120 m) y concavidad del terreno.
+                  </p>
+                  <div className="flex justify-between gap-2 pt-1 border-t border-slate-200/80">
+                    <span className="font-semibold text-slate-900">Saturación Previa (5 días)</span>
+                    <span className="font-mono tabular-nums font-semibold text-sky-800">15%</span>
+                  </div>
+                  <p className="text-[11px] text-slate-600">
+                    Lluvia real acumulada en las últimas 120 horas (Open-Meteo{' '}
+                    <span className="font-mono">past_days=5</span>) para esa coordenada.
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-900">
+                  2. Pesos según etiquetas reales del GeoJSON de Ensenada
+                </h4>
+                <ul className="space-y-1 text-[11px]">
+                  <li className="flex justify-between gap-2 border-b border-slate-100 pb-1">
+                    <span>Presas y embalses (ej. Emilio López Zamora · <span className="font-mono">water=reservoir</span>)</span>
+                    <span className="font-mono font-semibold text-rose-700 shrink-0">×1.20</span>
+                  </li>
+                  <li className="flex justify-between gap-2 border-b border-slate-100 pb-1">
+                    <span>Ríos y arroyos principales (<span className="font-mono">waterway=river</span>, <span className="font-mono">water=river</span>)</span>
+                    <span className="font-mono font-semibold text-amber-700 shrink-0">×1.05</span>
+                  </li>
+                  <li className="flex justify-between gap-2 border-b border-slate-100 pb-1">
+                    <span>Zonas de desbordamiento / inundación</span>
+                    <span className="font-mono font-semibold text-amber-700 shrink-0">×1.00</span>
+                  </li>
+                  <li className="flex justify-between gap-2 border-b border-slate-100 pb-1">
+                    <span>Arroyos estacionales y cuerpos de agua (<span className="font-mono">stream</span>, <span className="font-mono">natural=water</span>)</span>
+                    <span className="font-mono font-semibold text-slate-800 shrink-0">×0.90–0.92</span>
+                  </li>
+                  <li className="flex justify-between gap-2 border-b border-slate-100 pb-1">
+                    <span>Drenes y canales secundarios (<span className="font-mono">waterway=drain</span>, <span className="font-mono">canal</span>)</span>
+                    <span className="font-mono font-semibold text-slate-600 shrink-0">×0.62</span>
+                  </li>
+                  <li className="flex justify-between gap-2">
+                    <span>Acantilados (<span className="font-mono">natural=cliff</span>) a ≤ 120 m</span>
+                    <span className="font-mono font-semibold text-orange-700 shrink-0">+deslave</span>
+                  </li>
+                </ul>
+              </div>
+
+              <div className="space-y-1.5">
+                <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-900">
+                  3. Saturación, aguas abajo y depresiones cóncavas
+                </h4>
+                <ul className="space-y-1 list-disc pl-4 text-[11px] text-slate-600">
+                  <li>
+                    <strong className="text-slate-800">Índice de Saturación del Suelo (5 días):</strong>{' '}
+                    Bajo (&lt; 12 mm, umbral normal), Medio (12–30 mm, reduce umbral de lluvia{' '}
+                    <strong>−15%</strong>) y Alto (&gt; 30 mm, reduce umbral <strong>−40%</strong>).
+                  </li>
+                  <li>
+                    <strong className="text-slate-800">Exposición aguas abajo (≤ 500 m):</strong> se
+                    consulta la altitud del tramo de presa o arroyo principal más cercano. Si el
+                    punto evaluado está al menos 0.5 m más bajo, aumenta el factor hidráulico.
+                  </li>
+                  <li>
+                    <strong className="text-slate-800">Depresión cóncava (matriz 3×3):</strong> si
+                    el centro es ≥ 0.3 m más bajo que el promedio de sus 8 vecinos, se detecta riesgo
+                    de <strong>encharcamiento urbano</strong> aunque no haya arroyos cerca.
+                  </li>
+                </ul>
+              </div>
+
+              <div className="space-y-1.5">
+                <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-900">
+                  4. Umbrales de alerta
+                </h4>
+                <div className="grid grid-cols-3 gap-2 text-center text-[11px]">
+                  <div className="rounded-md border border-emerald-200 bg-emerald-50 p-2">
+                    <p className="font-bold text-emerald-800">Bajo</p>
+                    <p className="font-mono text-emerald-700">0 – 35</p>
+                  </div>
+                  <div className="rounded-md border border-amber-200 bg-amber-50 p-2">
+                    <p className="font-bold text-amber-800">Medio</p>
+                    <p className="font-mono text-amber-700">36 – 65</p>
+                  </div>
+                  <div className="rounded-md border border-rose-200 bg-rose-50 p-2">
+                    <p className="font-bold text-rose-800">Crítico</p>
+                    <p className="font-mono text-rose-700">66 – 100</p>
+                  </div>
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  Nota: incluso con 0 mm de lluvia, los sub-factores de <em>Hidrografía</em> y{' '}
+                  <em>Topografía</em> reflejan la susceptibilidad física del sitio mientras{' '}
+                  <em>Lluvia Actual</em> permanece en 0/100.
+                </p>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="space-y-1.5">
+                <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-900">
+                  Mapa y punto de análisis
+                </h4>
+                <ul className="space-y-1.5 list-disc pl-4 text-[11px] text-slate-600">
+                  <li>
+                    <strong className="text-slate-800">Analizar una ubicación:</strong> haz clic
+                    en cualquier punto del mapa, selecciona un punto de referencia rápido o pulsa{' '}
+                    <strong>Evaluar mi ubicación por GPS</strong>.
+                  </li>
+                  <li>
+                    <strong className="text-slate-800">Mover el punto:</strong> arrastra el
+                    marcador de color sobre el mapa para recalcular otro sitio con su matriz 3×3 y
+                    lluvia previa de 5 días.
+                  </li>
+                  <li>
+                    <strong className="text-slate-800">Zoom de recuadro:</strong> activa la
+                    herramienta de recuadro en el mapa para deslindar con un rectángulo la zona de
+                    interés; el mapa la amplía automáticamente para que puedas señalar el punto de
+                    interés con mayor precisión.
+                  </li>
+                  <li>
+                    <strong className="text-slate-800">Zoom y encuadre:</strong> también puedes
+                    usar la rueda del ratón, los botones <span className="font-mono">+/−</span> o
+                    pulsar <strong>Acercar</strong> en el reporte para centrar el punto analizado.
+                  </li>
+                  <li>
+                    <strong className="text-slate-800">Historial rápido:</strong> al final del
+                    reporte puedes volver a abrir cualquiera de los últimos puntos evaluados.
+                  </li>
+                </ul>
+              </div>
+
+              <div className="space-y-1.5">
+                <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-900">
+                  01. Capas y Cauces (panel izquierdo)
+                </h4>
+                <ul className="space-y-1.5 list-disc pl-4 text-[11px] text-slate-600">
+                  <li>
+                    <strong className="text-slate-800">Cargar Capas Base de Ensenada:</strong>{' '}
+                    restablece los 75 elementos reales del GeoJSON (arroyos, drenes, cuerpos de
+                    agua, presas y acantilados) más cauces locales y polígonos de referencia.
+                  </li>
+                  <li>
+                    <strong className="text-slate-800">Cargar Cauces de Esta Zona (OSM):</strong>{' '}
+                    descarga en vivo cauces adicionales desde OpenStreetMap para el área visible del
+                    mapa.
+                  </li>
+                  <li>
+                    <strong className="text-slate-800">Cargar .GeoJSON:</strong> agrega tus propias
+                    capas de polígonos o líneas; se integran al cálculo de riesgo mientras estén
+                    visibles.
+                  </li>
+                  <li>
+                    <strong className="text-slate-800">Iconos por capa:</strong> lupa para acercar,
+                    ojo para mostrar/ocultar (afecta el cálculo) y papelera para eliminar capas
+                    cargadas manualmente.
+                  </li>
+                </ul>
+              </div>
+
+              <div className="space-y-1.5">
+                <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-900">
+                  02. Simulador de Lluvia y Exportación
+                </h4>
+                <ul className="space-y-1.5 list-disc pl-4 text-[11px] text-slate-600">
+                  <li>
+                    <strong className="text-slate-800">Deslizador (0–150 mm) y escenarios:</strong>{' '}
+                    ajusta la lluvia simulada o usa los botones <em>Seco, Moderada, Fuerte, Extrema</em>{' '}
+                    para recalcular el reporte en tiempo real sin repetir consultas de elevación.
+                  </li>
+                  <li>
+                    <strong className="text-slate-800">Obtener Lluvia Real (Open-Meteo):</strong>{' '}
+                    consulta el acumulado real de las últimas 24 h (actualizando el deslizador), la
+                    intensidad actual y la lluvia acumulada de los últimos 5 días.
+                  </li>
+                  <li>
+                    <strong className="text-slate-800">Exportar HTML:</strong> desde la barra
+                    superior puedes descargar una versión autónoma en un solo archivo HTML con tus
+                    capas actuales y el mismo motor de riesgo.
+                  </li>
+                </ul>
+              </div>
+            </>
+          )}
+        </div>
+
+        {/* Footer */}
+        <div className="px-4 py-2.5 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-2 shrink-0">
+          <span className="text-[10px] text-slate-500">
+            Fuentes: OpenStreetMap · Open-Meteo Elevation &amp; Forecast
+          </span>
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-3 py-1.5 text-xs font-medium text-white bg-sky-700 hover:bg-sky-800 rounded-md transition-colors cursor-pointer"
+          >
+            Entendido
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function ExecutivePanel({
   analysis,
   history,
@@ -303,18 +608,34 @@ export function ExecutivePanel({
   onSelectHistory,
   onFocusPoint,
 }: ExecutivePanelProps) {
+  const [infoOpen, setInfoOpen] = useState(false);
+
   return (
     <aside className="bg-white border-l border-slate-200 flex flex-col h-full overflow-y-auto">
       <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
         <h2 className="text-xs font-semibold tracking-wider text-slate-700 uppercase">
           Reporte Ejecutivo
         </h2>
-        {analysis && (
-          <span className="text-[11px] font-mono tabular-nums text-slate-500">
-            {analysis.timestamp}
-          </span>
-        )}
+        <div className="flex items-center gap-2 shrink-0">
+          {analysis && (
+            <span className="text-[11px] font-mono tabular-nums text-slate-500">
+              {analysis.timestamp}
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={() => setInfoOpen(true)}
+            title="Cómo funciona el modelo y los controles"
+            aria-label="Información sobre el modelo y los controles"
+            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-sky-800 bg-sky-50 hover:bg-sky-100 border border-sky-200 rounded-md transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600"
+          >
+            <Info className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>Info</span>
+          </button>
+        </div>
       </div>
+
+      {infoOpen && <ModelInfoModal onClose={() => setInfoOpen(false)} />}
 
       <div className="p-4 flex-1 space-y-4">
         {/* Error Banner */}
