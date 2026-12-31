@@ -7,6 +7,7 @@ import {
   Loader2,
   MapPin,
   Navigation,
+  Radar,
   ShieldAlert,
   ShieldCheck,
   X,
@@ -398,12 +399,28 @@ function ModelInfoModal({ onClose }: { onClose: () => void }) {
                     cota baja, laderas vulnerables, acantilados (≤ 120 m) y concavidad del terreno.
                   </p>
                   <div className="flex justify-between gap-2 pt-1 border-t border-slate-200/80">
-                    <span className="font-semibold text-slate-900">Saturación Previa (5 días)</span>
+                    <span className="font-semibold text-slate-900">
+                      Saturación / Humedad del Suelo
+                    </span>
                     <span className="font-mono tabular-nums font-semibold text-sky-800">15%</span>
                   </div>
                   <p className="text-[11px] text-slate-600">
-                    Lluvia real acumulada en las últimas 120 horas (Open-Meteo{' '}
-                    <span className="font-mono">past_days=5</span>) para esa coordenada.
+                    Lluvia real acumulada en las últimas 120 horas y humedad volumétrica del suelo
+                    (0–9 cm y 9–27 cm en <span className="font-mono">m³/m³</span>, Open-Meteo{' '}
+                    <span className="font-mono">past_days=5</span>), ajustada por pendiente y
+                    concavidad local (Horn 3×3).
+                  </p>
+                  <div className="flex justify-between gap-2 pt-1 border-t border-slate-200/80">
+                    <span className="font-semibold text-slate-900">
+                      Radar Satelital (cuando hay señal activa)
+                    </span>
+                    <span className="font-mono tabular-nums font-semibold text-sky-800">20%</span>
+                  </div>
+                  <p className="text-[11px] text-slate-600">
+                    Al activar el radar RainViewer con eco real (≥ 10 dBZ) o cargar una capa
+                    procesada en <em>Opciones Avanzadas</em> (Sentinel-1 agua / humedad del suelo,
+                    InSAR, GPM IMERG), los pesos se reajustan a 25% / 20% / 25% / 10% / 20% para
+                    mantener suma exacta de 100%.
                   </p>
                 </div>
               </div>
@@ -446,9 +463,13 @@ function ModelInfoModal({ onClose }: { onClose: () => void }) {
                 </h4>
                 <ul className="space-y-1 list-disc pl-4 text-[11px] text-slate-600">
                   <li>
-                    <strong className="text-slate-800">Índice de Saturación del Suelo (5 días):</strong>{' '}
-                    Bajo (&lt; 12 mm, umbral normal), Medio (12–30 mm, reduce umbral de lluvia{' '}
-                    <strong>−15%</strong>) y Alto (&gt; 30 mm, reduce umbral <strong>−40%</strong>).
+                    <strong className="text-slate-800">Índice de Saturación del Suelo:</strong>{' '}
+                    combina la lluvia acumulada de 5 días (&lt; 12 mm Bajo, 12–30 mm Medio{' '}
+                    <strong>−15%</strong>, &gt; 30 mm Alto <strong>−40%</strong>) con la{' '}
+                    <strong>humedad volumétrica real del suelo</strong> (Open-Meteo 0–9 cm y 9–27 cm
+                    en <span className="font-mono">m³/m³</span>), modulada según la pendiente y
+                    concavidad local (matriz 3×3: mayor retención en depresiones/cota baja y mayor
+                    drenaje en laderas).
                   </li>
                   <li>
                     <strong className="text-slate-800">Exposición aguas abajo (≤ 500 m):</strong> se
@@ -529,19 +550,23 @@ function ModelInfoModal({ onClose }: { onClose: () => void }) {
                 </h4>
                 <ul className="space-y-1.5 list-disc pl-4 text-[11px] text-slate-600">
                   <li>
-                    <strong className="text-slate-800">Cargar Capas Base de Ensenada:</strong>{' '}
-                    restablece los 75 elementos reales del GeoJSON (arroyos, drenes, cuerpos de
-                    agua, presas y acantilados) más cauces locales y polígonos de referencia.
+                    <strong className="text-slate-800">Capas base automáticas y Restablecer:</strong>{' '}
+                    al abrir la app se cargan automáticamente los 75 elementos reales del GeoJSON de
+                    Ensenada (arroyos, drenes, cuerpos de agua, presas y acantilados) más cauces
+                    locales de referencia; el enlace discreto <strong>Restablecer capas base</strong>{' '}
+                    vuelve a mostrarlas y reencuadra el mapa si las ocultaste.
                   </li>
                   <li>
                     <strong className="text-slate-800">Cargar Cauces de Esta Zona (OSM):</strong>{' '}
                     descarga en vivo cauces adicionales desde OpenStreetMap para el área visible del
-                    mapa.
+                    mapa y los integra al cálculo de riesgo.
                   </li>
                   <li>
-                    <strong className="text-slate-800">Cargar .GeoJSON:</strong> agrega tus propias
-                    capas de polígonos o líneas; se integran al cálculo de riesgo mientras estén
-                    visibles.
+                    <strong className="text-slate-800">
+                      Opciones Avanzadas › Cargar Polígonos/Cauces (.GeoJSON):
+                    </strong>{' '}
+                    sección colapsable para agregar tus propias capas de polígonos o líneas (se
+                    integran al cálculo mientras estén visibles en la sección 01).
                   </li>
                   <li>
                     <strong className="text-slate-800">Iconos por capa:</strong> lupa para acercar,
@@ -564,7 +589,8 @@ function ModelInfoModal({ onClose }: { onClose: () => void }) {
                   <li>
                     <strong className="text-slate-800">Obtener Lluvia Real (Open-Meteo):</strong>{' '}
                     consulta el acumulado real de las últimas 24 h (actualizando el deslizador), la
-                    intensidad actual y la lluvia acumulada de los últimos 5 días.
+                    intensidad actual, la lluvia acumulada de 5 días y la humedad superficial del
+                    suelo (0–9 cm en <span className="font-mono">m³/m³</span>).
                   </li>
                   <li>
                     <strong className="text-slate-800">Exportar HTML:</strong> desde la barra
@@ -573,14 +599,42 @@ function ModelInfoModal({ onClose }: { onClose: () => void }) {
                   </li>
                 </ul>
               </div>
+
+              <div className="space-y-1.5">
+                <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-900">
+                  03. Radar Satelital (panel izquierdo)
+                </h4>
+                <ul className="space-y-1.5 list-disc pl-4 text-[11px] text-slate-600">
+                  <li>
+                    <strong className="text-slate-800">Activar Radar en Vivo:</strong> superpone el
+                    mosaico real procesado de RainViewer (escala Universal Blue en dBZ) y lee el
+                    píxel exacto en cada clic para estimar mm/h (relación Marshall-Palmer).
+                  </li>
+                  <li>
+                    <strong className="text-slate-800">
+                      Opciones Avanzadas › Cargar Radar Procesado (.GeoJSON / .CSV):
+                    </strong>{' '}
+                    sección colapsable opcional para análisis fino (10–20 m). Permite importar
+                    archivos reales (Sentinel-1 agua en dB o humedad del suelo en ΔdB positivo / % /
+                    m³/m³, InSAR mm/año, GPM IMERG) y elegir tipo de dato y variable.
+                  </li>
+                </ul>
+              </div>
             </>
           )}
+
+          <div className="rounded-md border border-slate-200 bg-slate-50 p-2.5 text-[11px] text-slate-600 leading-relaxed">
+            <strong className="text-slate-900">Deslinde de responsabilidades:</strong> Este
+            programa es una demostración educativa que utiliza índices heurísticos. No sirve para
+            emitir dictámenes ni sustituye a Protección Civil, CONAGUA u otras autoridades
+            competentes. Su uso e interpretación son responsabilidad exclusiva de quien lo aplique.
+          </div>
         </div>
 
         {/* Footer */}
         <div className="px-4 py-2.5 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-2 shrink-0">
           <span className="text-[10px] text-slate-500">
-            Fuentes: OpenStreetMap · Open-Meteo Elevation &amp; Forecast
+            Fuentes: OpenStreetMap · Open-Meteo Elevation &amp; Forecast · RainViewer
           </span>
           <button
             type="button"
@@ -999,9 +1053,100 @@ export function ExecutivePanel({
                   <p className="text-xs text-slate-500">Sin datos</p>
                 )}
               </div>
+
+              {analysis.risk.soilMoistureAdjustedM3 !== null && (
+                <div className="pt-2 border-t border-black/5 space-y-1 text-[11px]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-700 font-medium">
+                      Humedad estimada (ajustada por relieve)
+                    </span>
+                    <span className="font-mono tabular-nums font-bold text-slate-900 shrink-0">
+                      {analysis.risk.soilMoistureAdjustedM3.toFixed(3)} m³/m³ ({analysis.risk.soilMoistureRelativePct}%)
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-[10px] font-mono tabular-nums text-slate-600">
+                    <span>
+                      0–9 cm: {analysis.antecedentRain?.soilMoistureSurfaceM3?.toFixed(3) ?? '—'} · 9–27 cm:{' '}
+                      {analysis.antecedentRain?.soilMoistureRootM3?.toFixed(3) ?? '—'}
+                    </span>
+                  </div>
+                  {analysis.risk.soilMoistureAdjustmentLabel && (
+                    <p className="text-[10px] text-slate-600">
+                      Ajuste Horn 3×3: {analysis.risk.soilMoistureAdjustmentLabel}
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
 
-            {/* Auditable 4-Subfactor Composite Risk Breakdown */}
+            {/* Satellite Radar Reading (Pre-processed GeoJSON/CSV or live RainViewer) */}
+            {(analysis.preprocessedRadarSample || analysis.liveRadarSample) && (
+              <div
+                className={`rounded-md border p-3 space-y-1.5 ${
+                  analysis.risk.radarUsed
+                    ? 'bg-sky-50 border-sky-300 text-sky-950'
+                    : 'bg-slate-50 border-slate-200 text-slate-700'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wide text-slate-700">
+                    <Radar className="w-3.5 h-3.5 text-sky-700 shrink-0" aria-hidden="true" />
+                    Radar Satelital
+                  </span>
+                  <span className="font-mono tabular-nums text-[11px] font-bold">
+                    {analysis.risk.radarUsed && analysis.risk.radarReading
+                      ? `${analysis.risk.radarReading.normalizedScore}/100`
+                      : 'Sin eco / neutro'}
+                  </span>
+                </div>
+
+                {analysis.preprocessedRadarSample && (
+                  <div className="text-[11px] space-y-0.5 pt-1 border-t border-black/5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-900 truncate">
+                        {analysis.preprocessedRadarSample.layerName}
+                      </span>
+                      <span className="font-mono tabular-nums text-sky-900 shrink-0">
+                        {analysis.preprocessedRadarSample.valueText}
+                      </span>
+                    </div>
+                    <p className="text-[10px] text-slate-600">
+                      {analysis.preprocessedRadarSample.modeLabel}
+                      {analysis.preprocessedRadarSample.matchType === 'nearest' &&
+                      analysis.preprocessedRadarSample.distanceM !== null
+                        ? ` · nodo más cercano a ${Math.round(analysis.preprocessedRadarSample.distanceM)} m`
+                        : ' · dentro del polígono'}
+                    </p>
+                  </div>
+                )}
+
+                {analysis.liveRadarSample && (
+                  <div className="text-[11px] space-y-0.5 pt-1 border-t border-black/5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-900 truncate">
+                        RainViewer {analysis.liveRadarSample.timestampLabel ? `(${analysis.liveRadarSample.timestampLabel} hrs)` : ''}
+                      </span>
+                      <span className="font-mono tabular-nums shrink-0">
+                        {analysis.liveRadarSample.valueText}
+                      </span>
+                    </div>
+                    <p className="text-[10px] text-slate-600">
+                      {analysis.liveRadarSample.hasSignal
+                        ? 'Eco real detectado · tasa estimada Marshall-Palmer'
+                        : 'Sin eco de lluvia activo sobre esta coordenada (0 dBZ)'}
+                    </p>
+                  </div>
+                )}
+
+                {analysis.risk.radarUsed && (
+                  <p className="text-[10px] text-sky-900 font-medium pt-0.5">
+                    Integrado en el Índice Compuesto con peso de 20%.
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* Auditable Composite Risk Breakdown */}
             <div className="space-y-2.5 pt-1">
               <div className="flex items-baseline justify-between gap-2">
                 <p className="text-[11px] font-semibold tracking-wider text-slate-600 uppercase">

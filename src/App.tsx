@@ -10,6 +10,9 @@ import type {
   LatLngPoint,
   LiveRainfallData,
   PointAnalysis,
+  RadarLayerRecord,
+  RadarMode,
+  RainViewerMeta,
 } from './types/gis';
 import { downloadStandaloneHtml } from './utils/exportStandaloneHtml';
 import {
@@ -25,6 +28,14 @@ import {
   fetchRealRainfallEnsenada,
 } from './utils/openMeteo';
 import { fetchOsmWaterwaysInBounds, type MapBoundsBox } from './utils/overpass';
+import {
+  fetchRainViewerMeta,
+  parseRadarFile,
+  recalcRadarLayerStats,
+  sampleRadarLayersAtPoint,
+  sampleRainViewerAtPoint,
+  selectPrimaryRadarReading,
+} from './utils/radarUtils';
 import { evaluateHydroRisk } from './utils/riskEngine';
 
 type MobileTab = 'mapa' | 'controles' | 'reporte';
@@ -61,6 +72,10 @@ export default function App() {
     id: string;
     trigger: number;
   } | null>(null);
+  const [zoomTargetRadarLayer, setZoomTargetRadarLayer] = useState<{
+    id: string;
+    trigger: number;
+  } | null>(null);
   const [focusPointRequest, setFocusPointRequest] = useState<{
     lat: number;
     lng: number;
@@ -69,11 +84,24 @@ export default function App() {
   } | null>(null);
   const [mobileTab, setMobileTab] = useState<MobileTab>('mapa');
 
+  const [radarLayers, setRadarLayers] = useState<RadarLayerRecord[]>([]);
+  const [radarMessage, setRadarMessage] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+  const [rainViewerEnabled, setRainViewerEnabled] = useState<boolean>(false);
+  const [rainViewerLoading, setRainViewerLoading] = useState<boolean>(false);
+  const [rainViewerError, setRainViewerError] = useState<string | null>(null);
+  const [rainViewerMeta, setRainViewerMeta] = useState<RainViewerMeta | null>(null);
+  const [rainViewerOpacity, setRainViewerOpacity] = useState<number>(0.65);
+
   const recomputeAnalysis = useCallback(
     (
       base: PointAnalysis,
       nextRainfall: number,
-      nextLayers: GisLayerRecord[]
+      nextLayers: GisLayerRecord[],
+      nextRadarLayers: RadarLayerRecord[],
+      nextRainViewerActive: boolean
     ): PointAnalysis => {
       const point = { lat: base.lat, lng: base.lng };
       const waterway = minDistanceToWaterways(point, nextLayers);
@@ -84,15 +112,21 @@ export default function App() {
           : null;
       const cliffDistance = minDistanceToCliffs(point, nextLayers);
       const inSlopeZone = checkInsideSlopeZone(point, nextLayers);
+      const preprocessedRadarSample = sampleRadarLayersAtPoint(point, nextRadarLayers);
+      const liveRadarSample = nextRainViewerActive ? base.liveRadarSample : null;
+      const radarReading = selectPrimaryRadarReading(preprocessedRadarSample, liveRadarSample);
       const risk = evaluateHydroRisk({
         rainfallMm: nextRainfall,
         antecedent5dMm: base.antecedentRain?.accumulated5dMm ?? null,
+        soilMoistureSurfaceM3: base.antecedentRain?.soilMoistureSurfaceM3 ?? null,
+        soilMoistureRootM3: base.antecedentRain?.soilMoistureRootM3 ?? null,
         sample: base.sample,
         waterway,
         majorWaterwayRef: majorRef,
         majorWaterwayElevM: keepMajorRef,
         cliffDistance,
         inSlopeZone,
+        radarReading,
       });
       return {
         ...base,
@@ -102,19 +136,28 @@ export default function App() {
         cliffDistance,
         inSlopeZone,
         rainfallMmUsed: nextRainfall,
+        preprocessedRadarSample,
+        liveRadarSample,
+        radarReading,
         risk,
       };
     },
     []
   );
 
-  // Immediately re-evaluate risk when rainfall slider or visible layers change
+  // Immediately re-evaluate risk when rainfall slider, visible layers, or radar layers change
   useEffect(() => {
-    setAnalysis((prev) => (prev ? recomputeAnalysis(prev, rainfallMm, layers) : null));
-    setHistory((prev) =>
-      prev.length ? prev.map((item) => recomputeAnalysis(item, rainfallMm, layers)) : prev
+    setAnalysis((prev) =>
+      prev ? recomputeAnalysis(prev, rainfallMm, layers, radarLayers, rainViewerEnabled) : null
     );
-  }, [rainfallMm, layers, recomputeAnalysis]);
+    setHistory((prev) =>
+      prev.length
+        ? prev.map((item) =>
+            recomputeAnalysis(item, rainfallMm, layers, radarLayers, rainViewerEnabled)
+          )
+        : prev
+    );
+  }, [rainfallMm, layers, radarLayers, rainViewerEnabled, recomputeAnalysis]);
 
   const handleAnalyzePoint = useCallback(
     async (point: LatLngPoint, options?: { fromGps?: boolean }) => {
@@ -136,20 +179,34 @@ export default function App() {
         const cliffDistance = minDistanceToCliffs(point, layers);
         const inSlopeZone = checkInsideSlopeZone(point, layers);
 
-        const [{ sample, hydraulicRefElevM }, antecedentRain] = await Promise.all([
+        const activeFrame =
+          rainViewerEnabled && rainViewerMeta
+            ? rainViewerMeta.frames[rainViewerMeta.selectedIndex]
+            : null;
+        const preprocessedRadarSample = sampleRadarLayersAtPoint(point, radarLayers);
+
+        const [{ sample, hydraulicRefElevM }, antecedentRain, liveRadarSample] = await Promise.all([
           fetchElevationCrossWithRef(point, refPointForDownstream),
           fetchAntecedentRainfallAtPoint(point).catch(() => null),
+          activeFrame && rainViewerMeta
+            ? sampleRainViewerAtPoint(point, rainViewerMeta.host, activeFrame).catch(() => null)
+            : Promise.resolve(null),
         ]);
+
+        const radarReading = selectPrimaryRadarReading(preprocessedRadarSample, liveRadarSample);
 
         const risk = evaluateHydroRisk({
           rainfallMm,
           antecedent5dMm: antecedentRain?.accumulated5dMm ?? null,
+          soilMoistureSurfaceM3: antecedentRain?.soilMoistureSurfaceM3 ?? null,
+          soilMoistureRootM3: antecedentRain?.soilMoistureRootM3 ?? null,
           sample,
           waterway,
           majorWaterwayRef,
           majorWaterwayElevM: hydraulicRefElevM,
           cliffDistance,
           inSlopeZone,
+          radarReading,
         });
 
         const nextAnalysis: PointAnalysis = {
@@ -169,6 +226,9 @@ export default function App() {
           inSlopeZone,
           rainfallMmUsed: rainfallMm,
           antecedentRain,
+          radarReading,
+          liveRadarSample,
+          preprocessedRadarSample,
           risk,
         };
 
@@ -185,7 +245,7 @@ export default function App() {
         setPendingPoint(null);
       }
     },
-    [layers, rainfallMm]
+    [layers, rainfallMm, radarLayers, rainViewerEnabled, rainViewerMeta]
   );
 
   const handleFetchRealRain = useCallback(async () => {
@@ -419,9 +479,106 @@ export default function App() {
     setFocusPointRequest({ lat: item.lat, lng: item.lng, zoom: 16.5, trigger: Date.now() });
   }, []);
 
+  const handleRefreshRainViewer = useCallback(async () => {
+    setRainViewerLoading(true);
+    setRainViewerError(null);
+    try {
+      const meta = await fetchRainViewerMeta();
+      setRainViewerMeta(meta);
+      setRainViewerEnabled(true);
+      const frame = meta.frames[meta.selectedIndex];
+      if (analysis && frame) {
+        const liveSample = await sampleRainViewerAtPoint(
+          { lat: analysis.lat, lng: analysis.lng },
+          meta.host,
+          frame
+        ).catch(() => null);
+        setAnalysis((prev) => {
+          if (!prev) return null;
+          const radarReading = selectPrimaryRadarReading(prev.preprocessedRadarSample, liveSample);
+          const risk = evaluateHydroRisk({
+            rainfallMm,
+            antecedent5dMm: prev.antecedentRain?.accumulated5dMm ?? null,
+            soilMoistureSurfaceM3: prev.antecedentRain?.soilMoistureSurfaceM3 ?? null,
+            soilMoistureRootM3: prev.antecedentRain?.soilMoistureRootM3 ?? null,
+            sample: prev.sample,
+            waterway: prev.waterway,
+            majorWaterwayRef: prev.majorWaterwayRef,
+            majorWaterwayElevM: prev.majorWaterwayElevM,
+            cliffDistance: prev.cliffDistance,
+            inSlopeZone: prev.inSlopeZone,
+            radarReading,
+          });
+          return { ...prev, liveRadarSample: liveSample, radarReading, risk };
+        });
+      }
+    } catch (err) {
+      setRainViewerError(
+        err instanceof Error ? err.message : 'No fue posible obtener el radar en vivo.'
+      );
+    } finally {
+      setRainViewerLoading(false);
+    }
+  }, [analysis, rainfallMm]);
+
+  const handleToggleRainViewer = useCallback(async () => {
+    if (rainViewerEnabled) {
+      setRainViewerEnabled(false);
+      setRainViewerError(null);
+      return;
+    }
+    await handleRefreshRainViewer();
+  }, [rainViewerEnabled, handleRefreshRainViewer]);
+
+  const handleUploadRadarFile = useCallback(async (file: File) => {
+    setRadarMessage(null);
+    try {
+      const record = await parseRadarFile(file);
+      setRadarLayers((prev) => [...prev, record]);
+      setZoomTargetRadarLayer({ id: record.id, trigger: Date.now() });
+      setRadarMessage({
+        type: 'success',
+        text: `Capa radar "${record.name}" cargada (${record.featureCount} elem.${record.valueField ? `, variable: ${record.valueField}` : ''}).`,
+      });
+      setMobileTab('mapa');
+    } catch (err) {
+      setRadarMessage({
+        type: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'No se pudo procesar el archivo de radar satelital.',
+      });
+    }
+  }, []);
+
+  const handleToggleRadarLayer = useCallback((id: string) => {
+    setRadarLayers((prev) => prev.map((l) => (l.id === id ? { ...l, visible: !l.visible } : l)));
+  }, []);
+
+  const handleRemoveRadarLayer = useCallback((id: string) => {
+    setRadarLayers((prev) => prev.filter((l) => l.id !== id));
+    setRadarMessage(null);
+  }, []);
+
+  const handleZoomToRadarLayer = useCallback((id: string) => {
+    setRadarLayers((prev) => prev.map((l) => (l.id === id ? { ...l, visible: true } : l)));
+    setZoomTargetRadarLayer({ id, trigger: Date.now() });
+    setMobileTab('mapa');
+  }, []);
+
+  const handleUpdateRadarLayerConfig = useCallback(
+    (id: string, mode: RadarMode, valueField: string) => {
+      setRadarLayers((prev) =>
+        prev.map((l) => (l.id === id ? recalcRadarLayerStats(l, mode, valueField) : l))
+      );
+    },
+    []
+  );
+
   const handleExportHtml = useCallback(() => {
-    downloadStandaloneHtml(layers, rainfallMm);
-  }, [layers, rainfallMm]);
+    downloadStandaloneHtml(layers, rainfallMm, radarLayers);
+  }, [layers, rainfallMm, radarLayers]);
 
   return (
     <div className="h-screen w-screen overflow-hidden flex flex-col bg-slate-50 text-slate-900">
@@ -469,6 +626,13 @@ export default function App() {
             rainError={rainError}
             layerMessage={layerMessage}
             overpassLoading={overpassLoading}
+            radarLayers={radarLayers}
+            radarMessage={radarMessage}
+            rainViewerEnabled={rainViewerEnabled}
+            rainViewerLoading={rainViewerLoading}
+            rainViewerError={rainViewerError}
+            rainViewerMeta={rainViewerMeta}
+            rainViewerOpacity={rainViewerOpacity}
             onRainfallChange={setRainfallMm}
             onFetchRealRain={handleFetchRealRain}
             onLoadBaseLayers={handleLoadBaseLayers}
@@ -477,6 +641,14 @@ export default function App() {
             onToggleLayer={handleToggleLayer}
             onZoomToLayer={handleZoomToLayer}
             onRemoveLayer={handleRemoveLayer}
+            onToggleRainViewer={handleToggleRainViewer}
+            onRefreshRainViewer={handleRefreshRainViewer}
+            onRainViewerOpacityChange={setRainViewerOpacity}
+            onUploadRadarFile={handleUploadRadarFile}
+            onToggleRadarLayer={handleToggleRadarLayer}
+            onZoomToRadarLayer={handleZoomToRadarLayer}
+            onRemoveRadarLayer={handleRemoveRadarLayer}
+            onUpdateRadarLayerConfig={handleUpdateRadarLayerConfig}
           />
         </div>
 
@@ -487,10 +659,15 @@ export default function App() {
         >
           <MapViewport
             layers={layers}
+            radarLayers={radarLayers}
+            rainViewerMeta={rainViewerMeta}
+            rainViewerEnabled={rainViewerEnabled}
+            rainViewerOpacity={rainViewerOpacity}
             analysis={analysis}
             pendingPoint={pendingPoint}
             fitBoundsTrigger={fitBoundsTrigger}
             zoomTargetLayer={zoomTargetLayer}
+            zoomTargetRadarLayer={zoomTargetRadarLayer}
             focusPointRequest={focusPointRequest}
             overpassLoading={overpassLoading}
             gpsLocation={gpsLocation}

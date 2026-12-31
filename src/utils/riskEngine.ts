@@ -4,6 +4,7 @@ import type {
   DownstreamExposureResult,
   ElevationCrossSample,
   HazardDominant,
+  RadarPointReading,
   RiskAssessment,
   RiskLevel,
   RiskSubFactorItem,
@@ -55,6 +56,9 @@ export function evaluateHydroRisk(params: {
   majorWaterwayElevM?: number | null;
   cliffDistance?: CliffDistanceResult | null;
   inSlopeZone: SlopeZoneMatch | null;
+  radarReading?: RadarPointReading | null;
+  soilMoistureSurfaceM3?: number | null;
+  soilMoistureRootM3?: number | null;
 }): RiskAssessment {
   const {
     rainfallMm,
@@ -65,6 +69,9 @@ export function evaluateHydroRisk(params: {
     majorWaterwayElevM = null,
     cliffDistance = null,
     inSlopeZone,
+    radarReading = null,
+    soilMoistureSurfaceM3 = null,
+    soilMoistureRootM3 = null,
   } = params;
   const elevM = sample.center.elev;
   const slopePct = sample.slopePct;
@@ -75,10 +82,70 @@ export function evaluateHydroRisk(params: {
   const distM = withinLocalBasin ? rawDistM : 9999;
   const insideChannel = waterway?.insideChannel ?? false;
 
-  // Soil saturation from 5-day antecedent precipitation
+  // --- 0. REAL VOLUMETRIC SOIL MOISTURE MODULATED BY LOCAL RELIEF (HORN 3x3) ---
+  let soilMoistureBaseM3: number | null = null;
+  if (
+    soilMoistureSurfaceM3 !== null &&
+    Number.isFinite(soilMoistureSurfaceM3) &&
+    soilMoistureRootM3 !== null &&
+    Number.isFinite(soilMoistureRootM3)
+  ) {
+    soilMoistureBaseM3 = Number((soilMoistureSurfaceM3 * 0.4 + soilMoistureRootM3 * 0.6).toFixed(3));
+  } else if (soilMoistureSurfaceM3 !== null && Number.isFinite(soilMoistureSurfaceM3)) {
+    soilMoistureBaseM3 = Number(soilMoistureSurfaceM3.toFixed(3));
+  } else if (soilMoistureRootM3 !== null && Number.isFinite(soilMoistureRootM3)) {
+    soilMoistureBaseM3 = Number(soilMoistureRootM3.toFixed(3));
+  }
+
+  let topoMoistureDelta = 0;
+  const adjReasons: string[] = [];
+  if (sample.isConcaveDepression) {
+    topoMoistureDelta += sample.tpiM <= -1.5 ? 0.045 : 0.028;
+    adjReasons.push('retención cóncava');
+  }
+  if (elevM <= 15 && sample.slopeDeg < 2.5) {
+    topoMoistureDelta += 0.02;
+    adjReasons.push('cota baja');
+  } else if (sample.slopeDeg >= 15) {
+    topoMoistureDelta -= 0.035;
+    adjReasons.push('drenaje en ladera');
+  } else if (sample.slopeDeg >= 8) {
+    topoMoistureDelta -= 0.018;
+    adjReasons.push('drenaje moderado');
+  }
+
+  const soilMoistureAdjustedM3 =
+    soilMoistureBaseM3 !== null
+      ? Number(Math.max(0.02, Math.min(0.5, soilMoistureBaseM3 + topoMoistureDelta)).toFixed(3))
+      : null;
+  // Relative saturation against ~0.40 m3/m3 field saturation typical of Ensenada loam/sandy soils
+  const soilMoistureRelativePct =
+    soilMoistureAdjustedM3 !== null
+      ? Math.round(Math.max(0, Math.min(100, (soilMoistureAdjustedM3 / 0.4) * 100)))
+      : null;
+  const soilMoistureAdjustmentLabel =
+    soilMoistureBaseM3 === null
+      ? ''
+      : adjReasons.length === 0
+        ? 'Sin ajuste topográfico'
+        : `${topoMoistureDelta >= 0 ? '+' : ''}${topoMoistureDelta.toFixed(3)} m³/m³ (${adjReasons.join(', ')})`;
+
+  // Soil saturation from 5-day antecedent precipitation + real adjusted soil moisture (m3/m3)
   const safe5dMm =
     antecedent5dMm !== null && Number.isFinite(antecedent5dMm) ? Math.max(0, antecedent5dMm) : 0;
-  const saturation = computeSoilSaturation(safe5dMm);
+  const rainSat = computeSoilSaturation(safe5dMm);
+  const moistureSat: ReturnType<typeof computeSoilSaturation> =
+    soilMoistureAdjustedM3 === null
+      ? { level: 'BAJO', label: 'Bajo', thresholdMultiplier: 1.0, pctReduction: 0 }
+      : soilMoistureAdjustedM3 >= 0.31
+        ? { level: 'ALTO', label: 'Alto', thresholdMultiplier: 0.6, pctReduction: 40 }
+        : soilMoistureAdjustedM3 >= 0.21
+          ? { level: 'MEDIO', label: 'Medio', thresholdMultiplier: 0.85, pctReduction: 15 }
+          : { level: 'BAJO', label: 'Bajo', thresholdMultiplier: 1.0, pctReduction: 0 };
+  const satRank = (l: SoilSaturationLevel) => (l === 'ALTO' ? 2 : l === 'MEDIO' ? 1 : 0);
+  const saturation =
+    satRank(moistureSat.level) > satRank(rainSat.level) ? moistureSat : rainSat;
+
   const thresholdMult = saturation.thresholdMultiplier;
   const effectiveRainScaleMm = Math.round(100 * thresholdMult);
   const extremeThresholdMm = Math.round(75 * thresholdMult);
@@ -160,10 +227,29 @@ export function evaluateHydroRisk(params: {
         : 0.22
     : 0;
 
+  const radarUsed = Boolean(radarReading && radarReading.hasSignal);
+  const radarScore = radarUsed && radarReading ? Math.round(Math.max(0, Math.min(100, radarReading.normalizedScore))) : 0;
+  const radarFloodBoost =
+    radarUsed && radarReading
+      ? radarReading.mode === 'insar_deform'
+        ? 0
+        : radarReading.mode === 'sar_soil_moisture'
+          ? (radarScore / 100) * 0.22
+          : (radarScore / 100) * 0.28
+      : 0;
+  const radarSlideBoost =
+    radarUsed && radarReading
+      ? radarReading.mode === 'insar_deform'
+        ? (radarScore / 100) * 0.34
+        : radarReading.mode === 'sar_soil_moisture'
+          ? (radarScore / 100) * 0.2
+          : 0
+      : 0;
+
   // --- 2. INDIVIDUAL HAZARD SCORES (0–100) ---
   const floodSusceptibility = Math.min(
     1,
-    weightedProximity * 0.66 + lowElevScore * 0.24 + concavityBonus + downstreamBoost
+    weightedProximity * 0.66 + lowElevScore * 0.24 + concavityBonus + downstreamBoost + radarFloodBoost
   );
   const floodScore = Math.round(
     Math.min(100, floodSusceptibility * (18 + rainFactor * 92))
@@ -184,12 +270,17 @@ export function evaluateHydroRisk(params: {
         ? 0.24
         : 0.14
       : 0;
-  const landslideSusceptibility = Math.min(1, slopeScore * 0.84 + zoneBonus + cliffBonus);
+  const landslideSusceptibility = Math.min(
+    1,
+    slopeScore * 0.84 + zoneBonus + cliffBonus + radarSlideBoost
+  );
   const landslideScore = Math.round(
     Math.min(100, landslideSusceptibility * (14 + rainFactor * 96))
   );
 
-  // --- 3. 4-SUBFACTOR COMPOSITE RISK INDEX (0–100, AUDITABLE WEIGHTED SUM) ---
+  // --- 3. AUDITABLE COMPOSITE RISK INDEX (0–100) ---
+  // Uses 4 sub-factors (30/25/30/15%) by default, or rebalances to 5 sub-factors
+  // (25/20/25/10/20%) when real satellite radar data covers the evaluated point.
   const hydroScore = Math.round(
     Math.min(100, (weightedProximity * 0.78 + downstreamBoost + (sample.isConcaveDepression ? 0.24 : 0)) * 100)
   );
@@ -200,18 +291,28 @@ export function evaluateHydroRisk(params: {
     )
   );
   const rainScore = Math.round(rainFactor * 100);
-  const satScore =
+  const rainSatScore =
     antecedent5dMm !== null && Number.isFinite(antecedent5dMm)
       ? Math.round(Math.min(100, (safe5dMm / 38) * 100))
       : 0;
+  const moistureSatScore = soilMoistureRelativePct ?? 0;
+  const satScore =
+    soilMoistureAdjustedM3 !== null
+      ? Math.round(Math.max(rainSatScore, moistureSatScore * 0.92))
+      : rainSatScore;
+
+  const wHydro = radarUsed ? 25 : 30;
+  const wTopo = radarUsed ? 20 : 25;
+  const wRain = radarUsed ? 25 : 30;
+  const wSat = radarUsed ? 10 : 15;
 
   const subFactors: RiskSubFactorItem[] = [
     {
       id: 'hidrografia',
       label: 'Hidrografía',
       score: hydroScore,
-      weightPct: 30,
-      contribution: Number((hydroScore * 0.3).toFixed(1)),
+      weightPct: wHydro,
+      contribution: Number((hydroScore * (wHydro / 100)).toFixed(1)),
       detail: withinLocalBasin && waterway
         ? `${waterway.featureTypeLabel} (${waterway.featureTag}, ×${waterway.hazardWeight.toFixed(2)})${
             downstreamExposure?.isDownstream ? ' · Aguas abajo' : ''
@@ -224,8 +325,8 @@ export function evaluateHydroRisk(params: {
       id: 'topografia',
       label: 'Topografía / Pendiente',
       score: topoScore,
-      weightPct: 25,
-      contribution: Number((topoScore * 0.25).toFixed(1)),
+      weightPct: wTopo,
+      contribution: Number((topoScore * (wTopo / 100)).toFixed(1)),
       detail: `${sample.slopeDeg.toFixed(1)}° · ${sample.morphologyLabel}${
         cliffDistance && cliffDistance.distanceM <= 120 ? ' · Cerca de acantilado' : ''
       }`,
@@ -234,24 +335,41 @@ export function evaluateHydroRisk(params: {
       id: 'lluvia',
       label: 'Lluvia Actual',
       score: rainScore,
-      weightPct: 30,
-      contribution: Number((rainScore * 0.3).toFixed(1)),
+      weightPct: wRain,
+      contribution: Number((rainScore * (wRain / 100)).toFixed(1)),
       detail: `${rainfallMm.toFixed(0)} mm (escala umbral ${effectiveRainScaleMm} mm)`,
     },
     {
       id: 'saturacion',
-      label: 'Saturación Previa (5 d)',
+      label: 'Saturación / Humedad del Suelo',
       score: satScore,
-      weightPct: 15,
-      contribution: Number((satScore * 0.15).toFixed(1)),
+      weightPct: wSat,
+      contribution: Number((satScore * (wSat / 100)).toFixed(1)),
       detail:
-        antecedent5dMm !== null && Number.isFinite(antecedent5dMm)
-          ? `${safe5dMm.toFixed(1)} mm acum. · Nivel ${saturation.label}`
-          : 'Sin datos previos de precipitación',
+        soilMoistureAdjustedM3 !== null
+          ? `${soilMoistureAdjustedM3.toFixed(3)} m³/m³ (${soilMoistureRelativePct}%) · ${safe5dMm.toFixed(1)} mm/5d · ${saturation.label}`
+          : antecedent5dMm !== null && Number.isFinite(antecedent5dMm)
+            ? `${safe5dMm.toFixed(1)} mm acum. · Nivel ${saturation.label}`
+            : 'Sin datos previos de precipitación',
     },
   ];
 
-  // Exact transparent weighted sum (30% + 25% + 30% + 15% = 100%)
+  if (radarUsed && radarReading) {
+    subFactors.push({
+      id: 'radar',
+      label: 'Radar Satelital',
+      score: radarScore,
+      weightPct: 20,
+      contribution: Number((radarScore * 0.2).toFixed(1)),
+      detail: `${radarReading.modeLabel} · ${radarReading.valueText}${
+        radarReading.matchType === 'nearest' && radarReading.distanceM !== null
+          ? ` (a ${Math.round(radarReading.distanceM)} m)`
+          : ''
+      }`,
+    });
+  }
+
+  // Exact transparent weighted sum (equals 100% with or without radar)
   const score = Math.round(
     Math.min(
       100,
@@ -347,6 +465,9 @@ export function evaluateHydroRisk(params: {
   if (slopePct >= 18) triggers.push(`Pendiente pronunciada (${slopePct.toFixed(1)}%)`);
   else if (slopePct >= 10) triggers.push(`Pendiente moderada (${slopePct.toFixed(1)}%)`);
   if (inSlopeZone) triggers.push(`Dentro de polígono: ${inSlopeZone.name}`);
+  if (radarUsed && radarReading) {
+    triggers.push(`Radar satelital: ${radarReading.valueText} (${radarScore}/100)`);
+  }
 
   // Hydrologically coherent technical diagnosis sentence
   const cauceRef = withinLocalBasin && waterway
@@ -360,33 +481,48 @@ export function evaluateHydroRisk(params: {
     : '';
 
   const zoneRef = inSlopeZone ? ` y dentro de la zona de ladera "${inSlopeZone.name}"` : '';
+  const moistureClause =
+    soilMoistureAdjustedM3 !== null && soilMoistureRelativePct !== null
+      ? ` y humedad estimada ${soilMoistureAdjustedM3.toFixed(3)} m³/m³ (${soilMoistureRelativePct}%)`
+      : '';
   const saturationRef =
     antecedent5dMm !== null && Number.isFinite(antecedent5dMm)
       ? saturation.level === 'ALTO'
-        ? ` y suelo con saturación previa alta (${safe5dMm.toFixed(1)} mm en 5 días, que reduce el umbral de lluvia en ${saturation.pctReduction}%)`
+        ? ` y suelo con saturación previa alta (${safe5dMm.toFixed(1)} mm en 5 días${moistureClause}, que reduce el umbral de lluvia en ${saturation.pctReduction}%)`
         : saturation.level === 'MEDIO'
-          ? ` y suelo con saturación previa media (${safe5dMm.toFixed(1)} mm en 5 días, que reduce el umbral en ${saturation.pctReduction}%)`
-          : ` y suelo con saturación previa baja (${safe5dMm.toFixed(1)} mm en 5 días)`
-      : '';
+          ? ` y suelo con saturación previa media (${safe5dMm.toFixed(1)} mm en 5 días${moistureClause}, que reduce el umbral en ${saturation.pctReduction}%)`
+          : ` y suelo con saturación previa baja (${safe5dMm.toFixed(1)} mm en 5 días${moistureClause})`
+      : soilMoistureAdjustedM3 !== null && soilMoistureRelativePct !== null
+        ? saturation.level === 'ALTO'
+          ? ` y suelo con humedad estimada alta (${soilMoistureAdjustedM3.toFixed(3)} m³/m³, ${soilMoistureRelativePct}%, que reduce el umbral de lluvia en ${saturation.pctReduction}%)`
+          : saturation.level === 'MEDIO'
+            ? ` y suelo con humedad estimada media (${soilMoistureAdjustedM3.toFixed(3)} m³/m³, ${soilMoistureRelativePct}%, que reduce el umbral en ${saturation.pctReduction}%)`
+            : ` y suelo con humedad estimada baja (${soilMoistureAdjustedM3.toFixed(3)} m³/m³, ${soilMoistureRelativePct}%)`
+        : '';
 
   const morphRef = sample.isConcaveDepression
     ? `, morfología de ${sample.morphologyLabel.toLowerCase()} (${sample.tpiM.toFixed(1)} m respecto al promedio de sus 8 vecinos, propensa a encharcamiento urbano)`
     : `, morfología de ${sample.morphologyLabel.toLowerCase()}`;
 
+  const radarRef =
+    radarUsed && radarReading
+      ? ` y señal de radar satelital (${radarReading.modeLabel.toLowerCase()}: ${radarReading.valueText}, ${radarScore}/100)`
+      : '';
+
   let diagnosis = '';
   if (level === 'CRITICO') {
     diagnosis =
-      `Índice compuesto crítico (${score}/100). Con ${rainIntensityTier} (${rainfallMm.toFixed(0)} mm)${saturationRef}, este punto a ` +
+      `Índice compuesto crítico (${score}/100). Con ${rainIntensityTier} (${rainfallMm.toFixed(0)} mm)${saturationRef}${radarRef}, este punto a ` +
       `${elevM.toFixed(1)} msnm con pendiente de ${sample.slopeDeg.toFixed(1)}° (${slopePct.toFixed(1)}%, Horn)${morphRef}, ` +
       `${cauceRef}${downstreamRef}${zoneRef}, requiere atención prioritaria por ${dominantLabel.toLowerCase()}.`;
   } else if (level === 'MEDIO') {
     diagnosis =
-      `Índice compuesto moderado (${score}/100). Con ${rainIntensityTier} (${rainfallMm.toFixed(0)} mm)${saturationRef}, el terreno a ${elevM.toFixed(1)} msnm ` +
+      `Índice compuesto moderado (${score}/100). Con ${rainIntensityTier} (${rainfallMm.toFixed(0)} mm)${saturationRef}${radarRef}, el terreno a ${elevM.toFixed(1)} msnm ` +
       `y pendiente de ${sample.slopeDeg.toFixed(1)}° (${slopePct.toFixed(1)}%, Horn)${morphRef} (${cauceRef}${downstreamRef}${zoneRef}) presenta vulnerabilidad ` +
       `moderada frente a ${dominantLabel.toLowerCase()}.`;
   } else {
     diagnosis =
-      `Índice compuesto bajo (${score}/100). Con ${rainIntensityTier} (${rainfallMm.toFixed(0)} mm)${saturationRef}, la ubicación a ${elevM.toFixed(1)} msnm ` +
+      `Índice compuesto bajo (${score}/100). Con ${rainIntensityTier} (${rainfallMm.toFixed(0)} mm)${saturationRef}${radarRef}, la ubicación a ${elevM.toFixed(1)} msnm ` +
       `con pendiente de ${sample.slopeDeg.toFixed(1)}° (${slopePct.toFixed(1)}%, Horn)${morphRef} (${cauceRef}${downstreamRef}${zoneRef}) mantiene condiciones estables.`;
   }
 
@@ -463,5 +599,11 @@ export function evaluateHydroRisk(params: {
     effectiveRainScaleMm,
     subFactors,
     downstreamExposure,
+    radarUsed,
+    radarReading: radarUsed ? radarReading : null,
+    soilMoistureBaseM3,
+    soilMoistureAdjustedM3,
+    soilMoistureRelativePct,
+    soilMoistureAdjustmentLabel,
   };
 }

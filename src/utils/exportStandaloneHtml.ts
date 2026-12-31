@@ -1,14 +1,20 @@
 import { createBaseEnsenadaLayers, ENSENADA_CENTER, ENSENADA_DEFAULT_ZOOM } from '../data/ensenadaLayers';
-import type { GisLayerRecord } from '../types/gis';
+import type { GisLayerRecord, RadarLayerRecord } from '../types/gis';
 
 /**
  * Exports a completely self-contained single-file HTML application
  * containing Leaflet.js, OpenStreetMap, the current GeoJSON layers,
- * Open-Meteo rain & 5-point elevation APIs, and the executive risk panel.
+ * optional pre-processed satellite radar layers, Open-Meteo rain & 3x3 elevation APIs,
+ * and the executive risk panel.
  */
-export function downloadStandaloneHtml(currentLayers: GisLayerRecord[], rainfallMm: number): void {
+export function downloadStandaloneHtml(
+  currentLayers: GisLayerRecord[],
+  rainfallMm: number,
+  radarLayers: RadarLayerRecord[] = []
+): void {
   const layersToEmbed = currentLayers.length > 0 ? currentLayers : createBaseEnsenadaLayers();
   const serializedLayers = JSON.stringify(layersToEmbed).replace(/<\/script/gi, '<\\/script');
+  const serializedRadar = JSON.stringify(radarLayers).replace(/<\/script/gi, '<\\/script');
 
   const html = `<!doctype html>
 <html lang="es">
@@ -59,6 +65,8 @@ export function downloadStandaloneHtml(currentLayers: GisLayerRecord[], rainfall
     #featureTip { position: absolute; top: 0; left: 0; z-index: 1050; pointer-events: none; display: none; max-width: 244px; min-width: 160px; background: rgba(255,255,255,0.96); border: 1px solid #cbd5e1; border-radius: 6px; padding: 7px 10px; box-shadow: 0 4px 12px rgba(15,23,42,0.14); font-size: 11px; line-height: 1.35; color: #334155; }
     #featureTip strong { display: block; font-size: 12px; color: #0f172a; margin-bottom: 2px; }
     .action-item { font-size: 12px; line-height: 1.45; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 8px 10px; }
+    footer.disclaimer { background: #fff; border-top: 1px solid #e2e8f0; padding: 8px 18px; font-size: 11px; line-height: 1.4; color: #475569; flex-shrink: 0; }
+    footer.disclaimer strong { color: #0f172a; }
     @media (max-width: 1024px) {
       main { grid-template-columns: 1fr; overflow-y: auto; }
       #map { height: 420px; }
@@ -109,10 +117,14 @@ export function downloadStandaloneHtml(currentLayers: GisLayerRecord[], rainfall
         <div id="reportContainer" class="msg">Haz clic en cualquier punto del mapa para consultar una matriz 3×3 de 9 elevaciones (cada 30 m, método de Horn) en Open-Meteo Elevation y generar el diagnóstico técnico.</div>
       </aside>
     </main>
+    <footer class="disclaimer">
+      <strong>Deslinde de responsabilidades:</strong> Este programa es una demostración educativa que utiliza índices heurísticos. No sirve para emitir dictámenes ni sustituye a Protección Civil, CONAGUA u otras autoridades competentes. Su uso e interpretación son responsabilidad exclusiva de quien lo aplique.
+    </footer>
   </div>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script>
     const INITIAL_LAYERS = ${serializedLayers};
+    const RADAR_LAYERS = ${serializedRadar};
     let activeLayers = JSON.parse(JSON.stringify(INITIAL_LAYERS));
     let lastPointSample = null;
     let rainfallMm = ${Math.round(rainfallMm)};
@@ -154,7 +166,16 @@ export function downloadStandaloneHtml(currentLayers: GisLayerRecord[], rainfall
           })
         }).addTo(dataGroup);
       });
-      document.getElementById('layerStatus').textContent = count + ' capas activas en el mapa.';
+      RADAR_LAYERS.forEach(rl => {
+        if (!rl.visible) return;
+        const rc = rl.mode === 'insar_deform' ? '#ea580c' : (rl.mode === 'sar_soil_moisture' ? '#0d9488' : '#0369a1');
+        L.geoJSON(rl.data, {
+          interactive: false,
+          style: () => ({ color: rc, weight: 1, fillOpacity: 0.4, interactive: false }),
+          pointToLayer: (_f, latlng) => L.circleMarker(latlng, { radius: 4, color: rc, fillOpacity: 0.6, weight: 1, interactive: false })
+        }).addTo(dataGroup);
+      });
+      document.getElementById('layerStatus').textContent = count + ' capas activas' + (RADAR_LAYERS.length ? ' · ' + RADAR_LAYERS.filter(r => r.visible).length + ' radar' : '') + ' en el mapa.';
     }
 
     const tipEl = document.getElementById('featureTip');

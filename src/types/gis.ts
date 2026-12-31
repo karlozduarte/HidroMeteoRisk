@@ -106,10 +106,66 @@ export interface AntecedentRainfallData {
   saturationLabel: string;
   fetchedAt: string;
   windowLabel: string;
+  soilMoistureSurfaceM3: number | null;
+  soilMoistureRootM3: number | null;
+}
+
+export type RadarMode =
+  | 'sar_flood'
+  | 'sar_soil_moisture'
+  | 'insar_deform'
+  | 'gpm_precip'
+  | 'generic_index';
+
+export interface RadarLayerRecord {
+  id: string;
+  name: string;
+  visible: boolean;
+  featureCount: number;
+  data: GeoJsonObject;
+  mode: RadarMode;
+  valueField: string;
+  availableNumericFields: string[];
+  unit: string;
+  minValue: number;
+  maxValue: number;
+  captureRadiusM: number;
+  hasCategoricalMask: boolean;
+}
+
+export interface RainViewerFrame {
+  time: number;
+  path: string;
+  label: string;
+}
+
+export interface RainViewerMeta {
+  host: string;
+  frames: RainViewerFrame[];
+  selectedIndex: number;
+  fetchedAt: string;
+}
+
+export interface RadarPointReading {
+  source: 'preprocessed' | 'rainviewer';
+  layerName: string;
+  mode: RadarMode | 'rainviewer_dbz';
+  modeLabel: string;
+  rawValue: number | null;
+  valueText: string;
+  unit: string;
+  normalizedScore: number;
+  dbz?: number;
+  rainRateMmH?: number;
+  matchType: 'inside' | 'nearest' | 'tile_pixel' | 'no_echo';
+  distanceM: number | null;
+  propertyKey?: string;
+  timestampLabel?: string;
+  hasSignal: boolean;
 }
 
 export interface RiskSubFactorItem {
-  id: 'hidrografia' | 'topografia' | 'lluvia' | 'saturacion';
+  id: 'hidrografia' | 'topografia' | 'lluvia' | 'saturacion' | 'radar';
   label: string;
   score: number;
   weightPct: number;
@@ -135,6 +191,12 @@ export interface RiskAssessment {
   effectiveRainScaleMm: number;
   subFactors: RiskSubFactorItem[];
   downstreamExposure: DownstreamExposureResult | null;
+  radarUsed: boolean;
+  radarReading: RadarPointReading | null;
+  soilMoistureBaseM3: number | null;
+  soilMoistureAdjustedM3: number | null;
+  soilMoistureRelativePct: number | null;
+  soilMoistureAdjustmentLabel: string;
 }
 
 export interface PointAnalysis {
@@ -150,6 +212,9 @@ export interface PointAnalysis {
   inSlopeZone: SlopeZoneMatch | null;
   rainfallMmUsed: number;
   antecedentRain: AntecedentRainfallData | null;
+  radarReading: RadarPointReading | null;
+  liveRadarSample: RadarPointReading | null;
+  preprocessedRadarSample: RadarPointReading | null;
   risk: RiskAssessment;
 }
 
@@ -164,6 +229,8 @@ export interface LiveRainfallData {
   fetchedAt: string;
   windowLabel: string;
   timezone: string;
+  soilMoistureSurfaceM3: number | null;
+  soilMoistureRootM3: number | null;
 }
 
 export type BasemapType = 'osm' | 'topo';

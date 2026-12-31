@@ -7,21 +7,33 @@ import {
   MAX_LOCAL_BASIN_DISTANCE_M,
 } from '../data/ensenadaLayers';
 import { findFeatureAtPoint, type HoveredFeatureInfo } from '../utils/geoMath';
+import {
+  buildRainViewerTileTemplate,
+  findRadarFeatureAtPoint,
+  getRadarFeatureColor,
+} from '../utils/radarUtils';
 import type { MapBoundsBox } from '../utils/overpass';
 import type {
   BasemapType,
   GisLayerRecord,
   LatLngPoint,
   PointAnalysis,
+  RadarLayerRecord,
+  RainViewerMeta,
   RiskLevel,
 } from '../types/gis';
 
 interface MapViewportProps {
   layers: GisLayerRecord[];
+  radarLayers: RadarLayerRecord[];
+  rainViewerMeta: RainViewerMeta | null;
+  rainViewerEnabled: boolean;
+  rainViewerOpacity: number;
   analysis: PointAnalysis | null;
   pendingPoint: LatLngPoint | null;
   fitBoundsTrigger: number;
   zoomTargetLayer: { id: string; trigger: number } | null;
+  zoomTargetRadarLayer: { id: string; trigger: number } | null;
   focusPointRequest: { lat: number; lng: number; zoom: number; trigger: number } | null;
   overpassLoading: boolean;
   gpsLocation: { lat: number; lng: number; accuracyM: number } | null;
@@ -74,10 +86,15 @@ function createRiskMarkerIcon(color: string): L.DivIcon {
 
 export function MapViewport({
   layers,
+  radarLayers,
+  rainViewerMeta,
+  rainViewerEnabled,
+  rainViewerOpacity,
   analysis,
   pendingPoint,
   fitBoundsTrigger,
   zoomTargetLayer,
+  zoomTargetRadarLayer,
   focusPointRequest,
   overpassLoading,
   gpsLocation,
@@ -90,6 +107,8 @@ export function MapViewport({
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
   const baseTileRef = useRef<L.TileLayer | null>(null);
+  const rainViewerTileRef = useRef<L.TileLayer | null>(null);
+  const radarLayerGroupRef = useRef<L.LayerGroup | null>(null);
   const dataLayerGroupRef = useRef<L.LayerGroup | null>(null);
   const overlayLayerGroupRef = useRef<L.LayerGroup | null>(null);
   const boxOverlayRef = useRef<HTMLDivElement>(null);
@@ -99,7 +118,9 @@ export function MapViewport({
   const hoverKeyRef = useRef<string>('');
   const hoverPosRef = useRef<{ x: number; y: number } | null>(null);
   const layersRef = useRef<GisLayerRecord[]>(layers);
+  const radarLayersRef = useRef<RadarLayerRecord[]>(radarLayers);
   const leafletLayersByIdRef = useRef<Map<string, L.GeoJSON>>(new Map());
+  const radarLeafletByIdRef = useRef<Map<string, L.GeoJSON>>(new Map());
   const onMapClickRef = useRef(onMapClick);
   const onBoundsChangeRef = useRef(onBoundsChange);
   const boxZoomModeRef = useRef(false);
@@ -116,6 +137,10 @@ export function MapViewport({
   useEffect(() => {
     layersRef.current = layers;
   }, [layers]);
+
+  useEffect(() => {
+    radarLayersRef.current = radarLayers;
+  }, [radarLayers]);
 
   useEffect(() => {
     onMapClickRef.current = onMapClick;
@@ -177,7 +202,12 @@ export function MapViewport({
 
     L.control.scale({ imperial: false, metric: true, position: 'bottomright' }).addTo(map);
 
+    const radarPane = map.createPane('radarPane');
+    radarPane.style.zIndex = '250';
+    radarPane.style.pointerEvents = 'none';
+
     baseTileRef.current = osmLayer;
+    radarLayerGroupRef.current = L.layerGroup().addTo(map);
     dataLayerGroupRef.current = L.layerGroup().addTo(map);
     overlayLayerGroupRef.current = L.layerGroup().addTo(map);
     mapRef.current = map;
@@ -224,11 +254,16 @@ export function MapViewport({
       const metersPerPx =
         (156543.03392 * Math.cos((e.latlng.lat * Math.PI) / 180)) / Math.pow(2, map.getZoom());
       const tolM = Math.max(8, metersPerPx * 9);
-      const hit = findFeatureAtPoint(
-        { lat: e.latlng.lat, lng: e.latlng.lng },
-        layersRef.current,
-        tolM
-      );
+      const hit =
+        findFeatureAtPoint({ lat: e.latlng.lat, lng: e.latlng.lng }, layersRef.current, tolM) ||
+        (() => {
+          const rHit = findRadarFeatureAtPoint(
+            { lat: e.latlng.lat, lng: e.latlng.lng },
+            radarLayersRef.current,
+            tolM
+          );
+          return rHit ? { ...rHit, layerCategory: 'custom' as const } : null;
+        })();
 
       if (!hit) {
         if (hoverKeyRef.current !== '') clearHover();
@@ -559,6 +594,93 @@ export function MapViewport({
     }).addTo(map);
     baseTileRef.current.bringToBack();
   }, [basemap]);
+
+  // Render live RainViewer satellite/weather radar tile overlay
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    if (rainViewerTileRef.current) {
+      map.removeLayer(rainViewerTileRef.current);
+      rainViewerTileRef.current = null;
+    }
+
+    if (!rainViewerEnabled || !rainViewerMeta || rainViewerMeta.frames.length === 0) return;
+    const frame = rainViewerMeta.frames[rainViewerMeta.selectedIndex];
+    if (!frame) return;
+
+    const tileUrl = buildRainViewerTileTemplate(rainViewerMeta.host, frame);
+    rainViewerTileRef.current = L.tileLayer(tileUrl, {
+      tileSize: 512,
+      zoomOffset: -1,
+      maxNativeZoom: 7,
+      maxZoom: MAX_ZOOM,
+      opacity: rainViewerOpacity,
+      pane: 'radarPane',
+      crossOrigin: true,
+      attribution: 'Radar &copy; RainViewer',
+    }).addTo(map);
+  }, [rainViewerEnabled, rainViewerMeta, rainViewerOpacity]);
+
+  // Render uploaded pre-processed satellite radar layers (non-interactive)
+  useEffect(() => {
+    const group = radarLayerGroupRef.current;
+    if (!group) return;
+    group.clearLayers();
+    radarLeafletByIdRef.current.clear();
+
+    for (const rLayer of radarLayers) {
+      if (!rLayer.visible) continue;
+      const geoLayer = L.geoJSON(rLayer.data, {
+        interactive: false,
+        pane: 'radarPane',
+        style: (feature) => {
+          const col = getRadarFeatureColor(feature as GeoJSON.Feature | undefined, rLayer);
+          const isLine =
+            feature?.geometry?.type === 'LineString' ||
+            feature?.geometry?.type === 'MultiLineString';
+          return {
+            color: col,
+            weight: isLine ? 3 : 1,
+            opacity: 0.78,
+            fillColor: col,
+            fillOpacity: isLine ? 0 : 0.48,
+            interactive: false,
+          };
+        },
+        pointToLayer: (feature, latlng) => {
+          const col = getRadarFeatureColor(feature as GeoJSON.Feature | undefined, rLayer);
+          return L.circleMarker(latlng, {
+            radius: rLayer.featureCount > 600 ? 4 : 6,
+            color: col,
+            fillColor: col,
+            fillOpacity: 0.68,
+            weight: 1,
+            pane: 'radarPane',
+            interactive: false,
+          });
+        },
+      });
+      geoLayer.addTo(group);
+      radarLeafletByIdRef.current.set(rLayer.id, geoLayer);
+    }
+  }, [radarLayers]);
+
+  // Zoom to a specific pre-processed radar layer when requested
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !zoomTargetRadarLayer) return;
+    const gl = radarLeafletByIdRef.current.get(zoomTargetRadarLayer.id);
+    if (gl) {
+      const b = gl.getBounds();
+      if (b.isValid()) {
+        const size = map.getSize();
+        if (size.x > 0 && size.y > 0) {
+          map.fitBounds(b, { padding: [44, 44], maxZoom: 16, animate: true });
+        }
+      }
+    }
+  }, [zoomTargetRadarLayer, radarLayers]);
 
   // Render GeoJSON layers
   useEffect(() => {
